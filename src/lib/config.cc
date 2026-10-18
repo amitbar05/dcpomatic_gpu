@@ -202,6 +202,13 @@ Config::set_defaults()
 	_initial_paths["Preferences"] = boost::none;
 	_initial_paths["SaveVerificationReport"] = boost::none;
 	_initial_paths["CopySettingsPath"] = boost::none;
+#ifdef DCPOMATIC_SLANG
+	/* The simplified interface's output-folder chooser.  Registering it is not
+	 * optional: set_initial_path() ASSERTS the key is known (the getter, by
+	 * contrast, quietly returns none), so an unregistered key opens the dialog
+	 * happily and then throws "Programming error" the moment OK is pressed. */
+	_initial_paths["SlangSimpleOutput"] = boost::none;
+#endif
 	_use_isdcf_name_by_default = true;
 	_write_kdms_to_disk = true;
 	_email_kdms = false;
@@ -664,6 +671,12 @@ try
 	}
 #endif
 
+#ifdef DCPOMATIC_SLANG
+	if (auto slang = f.optional_node_child("Slang")) {
+		_slang = Slang(slang);
+	}
+#endif
+
 	_export.read(f.optional_node_child("Export"));
 }
 catch (...) {
@@ -801,6 +814,23 @@ Config::write_config() const
 	if (_default_audio_language) {
 		/* [XML] DefaultAudioLanguage Default audio language to use for new films */
 		cxml::add_text_child(root, "DefaultAudioLanguage", _default_audio_language->as_string());
+	}
+	if (_default_territory) {
+		/* [XML] DefaultTerritory Default release territory to use for new films.
+		 * The read side of this has always existed; the write side had not, so
+		 * a value that reached _default_territory (only ever by hand-editing
+		 * this file) was dropped again by the next config save. */
+		cxml::add_text_child(root, "DefaultTerritory", _default_territory->subtag());
+	}
+	/* [XML] DefaultMetadata Default metadata value for new films; "key" attribute
+	 * is one of "chain", "distributor", "facility", "studio". The read side of
+	 * this (a loop over <DefaultMetadata key="..."> children) already existed,
+	 * but nothing ever wrote it back out -- a value set here was silently
+	 * dropped on the very next config save. */
+	for (auto const& i: _default_metadata) {
+		auto e = cxml::add_child(root, "DefaultMetadata");
+		e->set_attribute("key", i.first);
+		e->add_child_text(i.second);
 	}
 	if (_default_kdm_directory) {
 		/* [XML:opt] DefaultKDMDirectory Default directory to write KDMs to. */
@@ -1151,6 +1181,10 @@ Config::write_config() const
 
 #ifdef DCPOMATIC_GROK
 	_grok.as_xml(cxml::add_child(root, "Grok"));
+#endif
+
+#ifdef DCPOMATIC_SLANG
+	_slang.as_xml(cxml::add_child(root, "Slang"));
 #endif
 
 	_export.write(cxml::add_child(root, "Export"));
@@ -1776,6 +1810,50 @@ Config::set_grok(Grok const& grok)
 {
 	_grok = grok;
 	changed(GROK);
+}
+
+#endif
+
+
+#ifdef DCPOMATIC_SLANG
+
+Config::Slang::Slang() = default;
+
+
+Config::Slang::Slang(cxml::ConstNodePtr node)
+	: enable(node->optional_bool_child("Enable").get_value_or(false))
+	, socket(node->optional_string_child("Socket").get_value_or("/tmp/j2k_frames.sock"))
+	, auto_gain(node->optional_bool_child("AutoGain").get_value_or(true))
+	, smart_center(node->optional_bool_child("SmartCentre").get_value_or(true))
+	, match_source_bitrate(node->optional_bool_child("MatchSourceBitrate").get_value_or(true))
+	, simple_ui(node->optional_bool_child("SimpleUI").get_value_or(false))
+{
+	/* A config written before 2026-07-31 carries <Coder>mq</Coder> or
+	 * <Coder>ht</Coder>.  It is deliberately NOT read: HTJ2K (Part 15) is gone
+	 * from this integration and MQ is the only coder, so there is nothing the
+	 * old value could select.  Nothing calls cxml's done() on this node, so an
+	 * unrecognised child is ignored rather than an error -- a legacy config
+	 * loads silently and as_xml() below drops the element on the next save. */
+}
+
+
+void
+Config::Slang::as_xml(xmlpp::Element* node) const
+{
+	cxml::add_text_child(node, "Enable", enable ? "1" : "0");
+	cxml::add_text_child(node, "Socket", socket);
+	cxml::add_text_child(node, "AutoGain", auto_gain ? "1" : "0");
+	cxml::add_text_child(node, "SmartCentre", smart_center ? "1" : "0");
+	cxml::add_text_child(node, "MatchSourceBitrate", match_source_bitrate ? "1" : "0");
+	cxml::add_text_child(node, "SimpleUI", simple_ui ? "1" : "0");
+}
+
+
+void
+Config::set_slang(Slang const& slang)
+{
+	_slang = slang;
+	changed(SLANG);
 }
 
 #endif

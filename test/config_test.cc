@@ -23,6 +23,7 @@
 #include "lib/cinema_list.h"
 #include "lib/config.h"
 #include "lib/dkdm_recipient.h"
+#include "lib/film.h"
 #include "lib/dkdm_recipient_list.h"
 #include "lib/unzipper.h"
 #include "lib/zipper.h"
@@ -31,6 +32,7 @@
 #include <fstream>
 
 
+using std::list;
 using std::make_shared;
 using std::ofstream;
 using std::string;
@@ -184,6 +186,12 @@ BOOST_AUTO_TEST_CASE (config_upgrade_test1)
 
 	Config::instance()->write();
 
+	/* The <Slang> section is this fork's own addition to config.xml, and the
+	 * 2.18 golden files live in the upstream-owned `test/data` submodule, which
+	 * is not ours to edit.  Naming the element here lets the comparison skip it
+	 * -- see the `ignore`-applies-to-children note in test.cc::check_xml. */
+	list<Glib::ustring> const ignore_slang = { "Slang" };
+
 #if defined(DCPOMATIC_WINDOWS)
 	check_xml(dir / "config.xml", "test/data/2.14.config.windows.xml", {});
 #else
@@ -194,11 +202,11 @@ BOOST_AUTO_TEST_CASE (config_upgrade_test1)
 
 #if defined(DCPOMATIC_WINDOWS)
 	/* This file has the windows path for dkdm_recipients.xml (with backslashes) */
-	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.windows.sqlite.xml", {});
+	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.windows.sqlite.xml", ignore_slang);
 #elif defined(DCPOMATIC_GROK)
-	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.sqlite.grok.xml", {});
+	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.sqlite.grok.xml", ignore_slang);
 #else
-	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.sqlite.xml", {});
+	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.sqlite.xml", ignore_slang);
 #endif
 	/* cinemas.xml is not copied into 2.18 as its format has not changed */
 	BOOST_REQUIRE (!boost::filesystem::exists(dir / "2.18" / "cinemas.xml"));
@@ -227,15 +235,18 @@ BOOST_AUTO_TEST_CASE (config_upgrade_test2)
 	Config::instance()->write();
 
 	check_xml(dir / "cinemas.xml", "test/data/2.14.cinemas.xml", {});
+	/* <Slang> is this fork's own config section; the 2.18 goldens are upstream's
+	 * (see the ignore_slang note in config_upgrade_test1). */
+	list<Glib::ustring> const ignore_slang = { "Slang" };
 #if defined(DCPOMATIC_WINDOWS)
 	/* This file has the windows path for dkdm_recipients.xml (with backslashes) */
-	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.windows.xml", {});
+	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.windows.xml", ignore_slang);
 	check_xml(dir / "config.xml", "test/data/2.16.config.windows.xml", {});
 #elif defined(DCPOMATIC_GROK)
-	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.grok.xml", {});
+	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.grok.xml", ignore_slang);
 	check_xml(dir / "config.xml", "test/data/2.16.config.xml", {});
 #else
-	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.xml", {});
+	check_xml(dir / "2.18" / "config.xml", "test/data/2.18.config.xml", ignore_slang);
 	check_xml(dir / "config.xml", "test/data/2.16.config.xml", {});
 #endif
 	/* cinemas.xml is not copied into 2.18 as its format has not changed */
@@ -579,4 +590,90 @@ BOOST_AUTO_TEST_CASE(use_sqlite_if_present)
 }
 
 
+/** DefaultMetadata (which backs default_studio()/default_facility()) had a
+ *  read side (a loop over <DefaultMetadata key="..."> children) but nothing
+ *  ever wrote it back out, so a value set here was silently dropped on the
+ *  very next config save -- the same class of bug already found for
+ *  DefaultTerritory.  Prove the round trip actually survives a real
+ *  save-then-reload, not just by reading the code.
+ */
+BOOST_AUTO_TEST_CASE(default_studio_and_facility_config_round_trip_test)
+{
+	auto const dir = boost::filesystem::current_path() / "build/test/default_studio_and_facility_config_round_trip_test";
+	ConfigRestorer cr(dir);
+	boost::filesystem::remove_all(dir);
+	boost::filesystem::create_directories(dir);
 
+	BOOST_CHECK(!Config::instance()->default_studio());
+	BOOST_CHECK(!Config::instance()->default_facility());
+
+	Config::instance()->set_default_studio("ABCD");
+	Config::instance()->set_default_facility("XYZ");
+	Config::instance()->write();
+
+	/* Force a real reload from disk, rather than just reading back the
+	 * in-memory value we just set. */
+	Config::drop();
+
+	BOOST_REQUIRE(Config::instance()->default_studio());
+	BOOST_CHECK_EQUAL(*Config::instance()->default_studio(), "ABCD");
+	BOOST_REQUIRE(Config::instance()->default_facility());
+	BOOST_CHECK_EQUAL(*Config::instance()->default_facility(), "XYZ");
+
+	/* And that unsetting one leaves the other alone, and that the unset also
+	 * survives a round trip. */
+	Config::instance()->unset_default_studio();
+	Config::instance()->write();
+	Config::drop();
+
+	BOOST_CHECK(!Config::instance()->default_studio());
+	BOOST_REQUIRE(Config::instance()->default_facility());
+	BOOST_CHECK_EQUAL(*Config::instance()->default_facility(), "XYZ");
+
+	Config::instance()->unset_default_facility();
+}
+
+
+
+
+
+/** DefaultTerritory was the other half of the same bug, and had it worse:
+ *  read_config() has always parsed <DefaultTerritory>, but there was no setter
+ *  anywhere in Config and write_config() never wrote the element back -- so the
+ *  value could only be put there by hand-editing config.xml, and the next save
+ *  deleted it again.  Film::Film() reads it into _release_territory, so the
+ *  effect was a documented per-user default that nothing could set and nothing
+ *  kept.
+ *
+ *  Same shape as default_studio_and_facility_config_round_trip_test above: a
+ *  real save-then-reload, because that is the step the missing write side broke
+ *  and an in-memory check would pass either way.
+ */
+BOOST_AUTO_TEST_CASE(default_territory_config_round_trip_test)
+{
+	auto const dir = boost::filesystem::current_path() / "build/test/default_territory_config_round_trip_test";
+	ConfigRestorer cr(dir);
+	boost::filesystem::remove_all(dir);
+	boost::filesystem::create_directories(dir);
+
+	BOOST_CHECK(!Config::instance()->default_territory());
+
+	Config::instance()->set_default_territory(dcp::LanguageTag::RegionSubtag("FR"));
+	Config::instance()->write();
+	Config::drop();
+
+	BOOST_REQUIRE(Config::instance()->default_territory());
+	BOOST_CHECK_EQUAL(Config::instance()->default_territory()->subtag(), "FR");
+
+	/* A new film must pick it up -- that is the only reason the setting
+	 * exists. */
+	auto film = new_test_film("default_territory_config_round_trip_test_film");
+	BOOST_REQUIRE(film->release_territory());
+	BOOST_CHECK_EQUAL(film->release_territory()->subtag(), "FR");
+
+	Config::instance()->unset_default_territory();
+	Config::instance()->write();
+	Config::drop();
+
+	BOOST_CHECK(!Config::instance()->default_territory());
+}

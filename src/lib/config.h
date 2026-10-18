@@ -121,6 +121,9 @@ public:
 #ifdef DCPOMATIC_GROK
 		GROK,
 #endif
+#ifdef DCPOMATIC_SLANG
+		SLANG,
+#endif
 		CINEMAS_FILE,
 		OTHER
 	};
@@ -260,6 +263,27 @@ public:
 
 	std::map<std::string, std::string> default_metadata() const {
 		return _default_metadata;
+	}
+
+	/* Registered ISDCF Studio/Facility codes to seed new films with (Film::Film());
+	 * boost::none if the user has never set one.  Backed by the same
+	 * _default_metadata map that default_metadata() exposes (keys "studio" /
+	 * "facility"), so an organisation with a real registered code only ever
+	 * has to type it once. */
+	boost::optional<std::string> default_studio() const {
+		auto i = _default_metadata.find("studio");
+		if (i == _default_metadata.end()) {
+			return boost::optional<std::string>();
+		}
+		return i->second;
+	}
+
+	boost::optional<std::string> default_facility() const {
+		auto i = _default_metadata.find("facility");
+		if (i == _default_metadata.end()) {
+			return boost::optional<std::string>();
+		}
+		return i->second;
 	}
 
 	bool upload_after_make_dcp() {
@@ -669,6 +693,56 @@ public:
 	}
 #endif
 
+#ifdef DCPOMATIC_SLANG
+	/** Slang/Vulkan GPU J2K encoder (the frame-server integration). */
+	class Slang
+	{
+	public:
+		Slang();
+		Slang(cxml::ConstNodePtr node);
+
+		void as_xml(xmlpp::Element* node) const;
+
+		/** encode J2K frames on the GPU via the Slang frame server */
+		bool enable = false;
+		/* There used to be a `coder` member here ("mq" or "ht"), with a
+		 * Preferences picker and an export-time dialog to set it.  The HTJ2K
+		 * (JPEG 2000 Part 15) coder was removed from this integration on
+		 * 2026-07-31: Part 15 is not what a DCI DCP is specified to carry.
+		 * SMPTE ST 429-4 has no HTJ2K provision (its maintenance revision is
+		 * approved but unpublished), HTJ2K's standardised SMPTE home is IMF
+		 * (ST 2067-21 App 2E), no DCI addendum admitting it into a DCP could be
+		 * found, a third-party verifier rejected a real HT export from this
+		 * stack, deployed cinema servers do not decode Part 15, and asdcplib
+		 * labels the essence as Part-1 2K/4K whatever it actually is.  MQ
+		 * (Part 1) is now the only coder, so there is nothing to configure.
+		 * A <Coder> element in an existing config file is simply not read --
+		 * see Config::Slang::Slang(cxml::ConstNodePtr). */
+		/** Unix socket of the frame server (frame_server.py) */
+		std::string socket = "/tmp/j2k_frames.sock";
+		/** analyse the mix on the GPU before encoding and normalize gain
+		 *  so the peak lands just under -3.5 dBFS */
+		bool auto_gain = true;
+		/** when the film's audio is mono/stereo and no audio processor is
+		 *  set, apply the smart-centre mid/side-extraction upmix (derives a
+		 *  centre from L/R and removes it from them, rather than summing) */
+		bool smart_center = true;
+		/** probe the source video's real bit rate when making the DCP and
+		 *  set the film's JPEG2000 bandwidth to match it */
+		bool match_source_bitrate = true;
+		/** show the simplified interface (add video + subtitles, pick an
+		 *  output folder, watch the audio pipeline, make the DCP) rather
+		 *  than the full film editor.  Remembered across restarts; the
+		 *  simplified screen's "Advanced" button and View -> Simplified
+		 *  interface both toggle it. */
+		bool simple_ui = false;
+	};
+
+	Slang slang() const {
+		return _slang;
+	}
+#endif
+
 	int isdcf_name_part_length() const {
 		return _isdcf_name_part_length;
 	}
@@ -827,6 +901,62 @@ public:
 
 	void unset_default_audio_language() {
 		maybe_set(_default_audio_language, boost::optional<dcp::LanguageTag>());
+	}
+
+	/* Default release territory for new films (Film::Film() reads it into
+	 * _release_territory, and it becomes the Territory part of the ISDCF name).
+	 *
+	 * These two are new: read_config() has always parsed <DefaultTerritory>, but
+	 * there was no setter anywhere and write_config() never wrote the element
+	 * back out -- so the value could only ever be put there by hand-editing
+	 * config.xml, and the next config save silently deleted it again.  A config
+	 * key that can be read but never set or kept is not a default, and the
+	 * simplified interface's Settings screen needs a real one. */
+	void set_default_territory(dcp::LanguageTag::RegionSubtag tag) {
+		maybe_set(_default_territory, tag);
+	}
+
+	void unset_default_territory() {
+		maybe_set(_default_territory, boost::optional<dcp::LanguageTag::RegionSubtag>());
+	}
+
+	void set_default_studio(std::string s) {
+		/* Look up with find() rather than operator[]: operator[] would insert
+		 * an empty "studio" entry as a side effect of just reading it for the
+		 * comparison below, which would make default_studio() start returning
+		 * "" instead of boost::none even on a no-op call. */
+		auto i = _default_metadata.find("studio");
+		if (i != _default_metadata.end() && i->second == s) {
+			return;
+		}
+		_default_metadata["studio"] = s;
+		changed();
+	}
+
+	void unset_default_studio() {
+		if (_default_metadata.find("studio") == _default_metadata.end()) {
+			return;
+		}
+		_default_metadata.erase("studio");
+		changed();
+	}
+
+	void set_default_facility(std::string s) {
+		/* See the note in set_default_studio() above. */
+		auto i = _default_metadata.find("facility");
+		if (i != _default_metadata.end() && i->second == s) {
+			return;
+		}
+		_default_metadata["facility"] = s;
+		changed();
+	}
+
+	void unset_default_facility() {
+		if (_default_metadata.find("facility") == _default_metadata.end()) {
+			return;
+		}
+		_default_metadata.erase("facility");
+		changed();
 	}
 
 	void set_upload_after_make_dcp(bool u) {
@@ -1249,6 +1379,10 @@ public:
 	void set_grok(Grok const& grok);
 #endif
 
+#ifdef DCPOMATIC_SLANG
+	void set_slang(Slang const& slang);
+#endif
+
 	void set_isdcf_name_part_length(int length) {
 		maybe_set(_isdcf_name_part_length, length, ISDCF_NAME_PART_LENGTH);
 	}
@@ -1519,6 +1653,10 @@ private:
 
 #ifdef DCPOMATIC_GROK
 	Grok _grok;
+#endif
+
+#ifdef DCPOMATIC_SLANG
+	Slang _slang;
 #endif
 
 	ExportConfig _export;

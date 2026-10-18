@@ -54,6 +54,13 @@
 #include "playlist.h"
 #include "ratio.h"
 #include "screen.h"
+#ifdef DCPOMATIC_SLANG
+#include "slang_audio_analyse_job.h"
+#include "slang_bitrate_probe_job.h"
+#include "slang_config.h"
+#include "slang_source_bitrate.h"
+#include "smart_center_upmixer.h"
+#endif
 #include "text_content.h"
 #include "transcode_job.h"
 #include "upload_job.h"
@@ -205,12 +212,18 @@ Film::Film(optional<boost::filesystem::path> dir)
 	if (metadata.find("distributor") != metadata.end()) {
 		_distributor = metadata["distributor"];
 	}
-	if (metadata.find("facility") != metadata.end()) {
-		_facility = metadata["facility"];
-	}
-	if (metadata.find("studio") != metadata.end()) {
-		_studio = metadata["studio"];
-	}
+	/* Studio and Facility have no derivable ground truth (unlike e.g. Territory,
+	 * which isdcf_name() computes live from the film's own subtitle state) -- a
+	 * brand-new film always gets a value for them, from Config if the user has
+	 * set one, or the ISDCF-documented "no registered code" sentinel otherwise
+	 * (registry-page.isdcf.com: Studio -> "NULL", Facility -> "NUL"), so the
+	 * ISDCF name is never missing these two parts.  A film loaded from an
+	 * existing metadata.xml has this default overwritten by read_metadata()
+	 * (even to boost::none, if the tag is absent there) -- see the comment
+	 * there -- so this default only ever shows through for a film that was
+	 * never loaded from disk. */
+	_facility = Config::instance()->default_facility().value_or(string("NUL"));
+	_studio = Config::instance()->default_studio().value_or(string("NULL"));
 
 	_video_bit_rate[VideoEncoding::JPEG2000] = std::min(static_cast<int64_t>(150000000), Config::instance()->maximum_video_bit_rate(VideoEncoding::JPEG2000));
 	_video_bit_rate[VideoEncoding::MPEG2] = std::min(static_cast<int64_t>(5000000), Config::instance()->maximum_video_bit_rate(VideoEncoding::MPEG2));
@@ -281,6 +294,28 @@ Film::video_identifier() const
 	if (_reencode_j2k) {
 		s += "_R";
 	}
+
+#ifdef DCPOMATIC_SLANG
+	/* The Slang GPU J2K encoder produces a different codestream from OpenJPEG
+	   (its rate control and its R-D weighting are its own), so WHICH encoder
+	   made the frames MUST be part of the video identity.  Without this, a
+	   cancelled export resumed after toggling Slang on/off reuses cached frames
+	   from the OTHER encoder and splices two producers into one MXF
+	   (verify_encode_contract only checks frames it actually encodes, so it is
+	   blind to the fake-written resumed ones). */
+	/* slang_path_enabled(), NOT Config::slang().enable directly: the encoder is
+	   also switched on by the DCPOMATIC_SLANG env var, so testing the config
+	   flag alone here would describe essence the encoder is not producing --
+	   which is the very splice this block exists to prevent.  See
+	   slang_config.h. */
+	/* This used to append the block coder too ("_slang_mq" / "_slang_ht"); the
+	   HT coder is gone (2026-07-31) and the suffix is now a bare "_slang".  The
+	   change is safe in the direction that matters: a part-made DCP from before
+	   it no longer matches, so its frames are re-encoded rather than adopted. */
+	if (slang_path_enabled() && _video_encoding == VideoEncoding::JPEG2000) {
+		s += "_slang";
+	}
+#endif
 
 	return s;
 }
@@ -416,6 +451,51 @@ Film::metadata(bool with_content_paths) const
 	cxml::add_text_child(root, "AudioFrameRate", fmt::to_string(_audio_frame_rate));
 	cxml::add_text_child(root, "ISDCFDate", boost::gregorian::to_iso_string(_isdcf_date));
 	cxml::add_text_child(root, "AudioChannels", fmt::to_string(_audio_channels));
+#ifdef DCPOMATIC_SLANG
+	/* Copy under the lock, then emit from the copies: these four are written on
+	 * the analysis job's thread, and the ContentChange it posts just before them
+	 * can have us here walking the peak vector while run() is still assigning
+	 * it.  Don't hold the lock across the xmlpp calls. */
+	double slang_gain;
+	string slang_digest;
+	vector<float> slang_peak;
+	vector<float> slang_rms;
+	{
+		boost::mutex::scoped_lock lm(_slang_audio_mutex);
+		slang_gain = _slang_auto_gain_db;
+		slang_digest = _slang_audio_digest;
+		slang_peak = _slang_audio_channel_peak;
+		slang_rms = _slang_audio_channel_rms;
+	}
+	/* Persisted so the Slang auto-gain stays idempotent across save/reload:
+	 * without the baked-in contribution, a reopened film would treat slang's
+	 * own gain as user gain and mis-normalise on the next analysis. */
+	cxml::add_text_child(root, "SlangAutoGainDB", fmt::to_string(slang_gain));
+	if (!slang_digest.empty()) {
+		cxml::add_text_child(root, "SlangAudioDigest", slang_digest);
+	}
+	/* Per-DCP-channel result of the last GPU audio analysis, so the simplified
+	 * UI's audio-pipeline display survives a save/reload without re-running the
+	 * (expensive) replay -- which the mix digest above deliberately skips when
+	 * nothing has changed. */
+	if (!slang_peak.empty()) {
+		auto stats = cxml::add_child(root, "SlangAudioStats");
+		for (size_t i = 0; i < slang_peak.size(); ++i) {
+			auto channel = cxml::add_child(stats, "Channel");
+			cxml::add_text_child(channel, "Peak", fmt::to_string(slang_peak[i]));
+			cxml::add_text_child(
+				channel, "RMS",
+				fmt::to_string(i < slang_rms.size() ? slang_rms[i] : 0.0f)
+				);
+		}
+	}
+	/* "This film has already been offered the smart-centre upmixer" -- see the
+	 * member's declaration.  Written unconditionally so an existing project
+	 * picks up the flag the first time it is saved by this version; absent in
+	 * an older metadata.xml, which read_metadata() handles below. */
+	cxml::add_text_child(root, "SlangSmartCentreOffered", _slang_smart_center_offered ? "1" : "0");
+	cxml::add_text_child(root, "SlangMonoMappingMigrated", _slang_mono_mapping_migrated ? "1" : "0");
+#endif
 	cxml::add_text_child(root, "ThreeD", _three_d ? "1" : "0");
 	cxml::add_text_child(root, "Sequence", _sequence ? "1" : "0");
 	cxml::add_text_child(root, "Interop", _interop ? "1" : "0");
@@ -616,6 +696,23 @@ Film::read_metadata(optional<boost::filesystem::path> path)
 	} else if ((_audio_channels % 2) == 1) {
 		_audio_channels++;
 	}
+#ifdef DCPOMATIC_SLANG
+	{
+		/* For symmetry with the setters; nothing else should be looking at this
+		 * film yet, but the members are guarded, so guard them here too. */
+		boost::mutex::scoped_lock lm(_slang_audio_mutex);
+		_slang_auto_gain_db = f.optional_number_child<double>("SlangAutoGainDB").get_value_or(0);
+		_slang_audio_digest = f.optional_string_child("SlangAudioDigest").get_value_or("");
+		_slang_audio_channel_peak.clear();
+		_slang_audio_channel_rms.clear();
+		if (auto stats = f.optional_node_child("SlangAudioStats")) {
+			for (auto channel: stats->node_children("Channel")) {
+				_slang_audio_channel_peak.push_back(channel->number_child<float>("Peak"));
+				_slang_audio_channel_rms.push_back(channel->number_child<float>("RMS"));
+			}
+		}
+	}
+#endif
 
 	if (f.optional_bool_child("SequenceVideo")) {
 		_sequence = f.bool_child("SequenceVideo");
@@ -644,6 +741,24 @@ Film::read_metadata(optional<boost::filesystem::path> path)
 			Config::instance()->set_show_experimental_audio_processors(true);
 		}
 	}
+
+#ifdef DCPOMATIC_SLANG
+	/* Absent in a metadata.xml written before this flag existed.  Default it
+	 * from the state the film is in rather than to false: a film that already
+	 * HAS a processor has plainly been through the offer, and defaulting such a
+	 * film to "not offered" would re-run the mono-mapping migration on it -- the
+	 * one-shot behaviour the flag exists to give.  A film with no processor
+	 * stays offerable, which is the pre-existing behaviour for those.
+	 * Read here rather than with the other Slang members above, because it
+	 * depends on _audio_processor, which is only read a few lines up. */
+	_slang_smart_center_offered =
+		f.optional_bool_child("SlangSmartCentreOffered").get_value_or(static_cast<bool>(_audio_processor));
+	/* Defaults to FALSE when absent, unlike the flag above: a project written
+	 * before this existed is exactly the project the migration is for, and must
+	 * still get its one run. */
+	_slang_mono_mapping_migrated =
+		f.optional_bool_child("SlangMonoMappingMigrated").get_value_or(false);
+#endif
 
 	_reel_type = static_cast<ReelType>(f.optional_number_child<int>("ReelType").get_value_or(static_cast<int>(ReelType::SINGLE)));
 	_reel_length = f.optional_number_child<int64_t>("ReelLength").get_value_or(2000000000);
@@ -696,6 +811,11 @@ Film::read_metadata(optional<boost::filesystem::path> path)
 
 	_chain = f.optional_string_child("Chain");
 	_distributor = f.optional_string_child("Distributor");
+	/* Unconditional, and to boost::none (via optional_string_child) when the tag
+	 * is absent: this must NOT leave the constructor's NULL/NUL default (see
+	 * Film::Film()) standing for a film loaded from an existing metadata.xml
+	 * that predates it, or an old project would retroactively gain those
+	 * sentinels in its ISDCF name the next time it's opened. */
 	_facility = f.optional_string_child("Facility");
 	_studio = f.optional_string_child("Studio");
 	_temp_version = f.optional_bool_child("TempVersion").get_value_or(false);
@@ -1069,6 +1189,12 @@ Film::isdcf_name(bool if_created_now) const
 	bool closed_caption = false;
 	auto const closed_langs = closed_text_languages(&closed_caption);
 
+	/* Also used below, for the Territory/Rating part's TD/TL fallback: true iff
+	 * the film currently carries a subtitle (open or closed) language, i.e. iff
+	 * the block above is about to add anything other than the plain "-XX" of
+	 * "no subtitles". */
+	bool has_text_language = false;
+
 	if (open_langs.first && open_langs.first->language()) {
 		auto lang = entry_for_language(*open_langs.first);
 		if (burnt_in) {
@@ -1081,11 +1207,13 @@ Film::isdcf_name(bool if_created_now) const
 		if (open_caption) {
 			isdcf_name += "-OCAP";
 		}
+		has_text_language = true;
 	} else if (!closed_langs.empty()) {
 		isdcf_name += "-" + to_upper(entry_for_language(closed_langs[0]));
 		if (closed_caption) {
 			isdcf_name += "-CCAP";
 		}
+		has_text_language = true;
 	} else {
 		/* No subtitles */
 		isdcf_name += "-XX";
@@ -1104,6 +1232,17 @@ Film::isdcf_name(bool if_created_now) const
 			boost::erase_all(label, "-");
 			isdcf_name += "-" + label;
 		}
+	} else {
+		/* Neither an explicit territory type (International Texted/Textless)
+		 * nor a specific release territory has been set -- the state every new
+		 * Film starts in.  The ISDCF name must not simply omit this part (see
+		 * registry-page.isdcf.com): fall back to the TD/TL sentinel that
+		 * matches the film's own current subtitle state, computed live from
+		 * the SAME check the Language part above just made (rather than a
+		 * stored/cached flag) so this can never go stale as text content is
+		 * added or removed later.  Any EXPLICIT choice above (a real region,
+		 * or an explicit Texted/Textless pick) is untouched by this branch. */
+		isdcf_name += has_text_language ? "_INT-TD" : "_INT-TL";
 	}
 
 	/* Count mapped audio channels */
@@ -1140,7 +1279,15 @@ Film::isdcf_name(bool if_created_now) const
 		isdcf_name += "_" + boost::gregorian::to_iso_string(_isdcf_date);
 	}
 
-	if (_facility && _facility->length() >= 3) {
+	/* >= 2, not >= 3.  The DCNC Facility field is TWO OR THREE characters
+	 * ([A-Z0-9]{2,3} -- the same rule Clairmeta's check_dcnc_compliance
+	 * applies), so a registered two-character facility code used to be dropped
+	 * from the name entirely.  That is worse than writing it: an omitted field
+	 * does not leave a gap, it shortens the name to 11 parts, and a QC tool
+	 * splitting on "_" then reads every field after it against the wrong
+	 * position.  (Studio, just above, has always used its own correct minimum
+	 * of 2 for a {2,4} field.) */
+	if (_facility && _facility->length() >= 2) {
 		isdcf_name += "_" + to_upper(_facility->substr(0, 3));
 	}
 
@@ -1179,6 +1326,28 @@ void
 Film::set_directory(boost::filesystem::path d)
 {
 	_directory = d;
+	/* Re-point the log at the new directory. _log is a FileLog built once in the
+	 * constructor from file("log"), which resolves to an ABSOLUTE path there and
+	 * then never changes; the only caller of this setter (the simplified
+	 * interface's "Change..." output-folder control) moves the project and
+	 * deletes the old directory afterwards, so without this every later log
+	 * write would fopen a path that no longer exists. FileLog::do_log then
+	 * prints "(could not log to ...)" to stdout and DROPS the entry, which on a
+	 * GUI-subsystem build goes nowhere at all -- an export failing after a folder
+	 * move would leave no diagnostics anywhere.
+	 *
+	 * Re-point the EXISTING object rather than swapping in a new one: the same
+	 * shared_ptr is already held by the global dcpomatic_log (dcpomatic.cc's
+	 * set_film) and by anything else that took a copy, and those holders would
+	 * otherwise keep the old destination.
+	 */
+	if (auto file_log = dynamic_pointer_cast<FileLog>(_log)) {
+		file_log->set_file(file("log"));
+	} else {
+		/* Constructed with no directory, so the log is a NullLog; now that
+		 * there is somewhere to write, give it a real one. */
+		_log = make_shared<FileLog>(file("log"));
+	}
 	set_dirty(true);
 }
 
@@ -1315,9 +1484,42 @@ Film::set_limit_to_smpte_bv20(bool limit)
 void
 Film::set_audio_processor(AudioProcessor const * processor)
 {
+	if (processor == _audio_processor) {
+		return;
+	}
+
 	FilmChangeSignaller ch1(this, FilmProperty::AUDIO_PROCESSOR);
 	FilmChangeSignaller ch2(this, FilmProperty::AUDIO_CHANNELS);
 	_audio_processor = processor;
+
+	if (processor) {
+		/* Make sure the film has enough channels for this processor's output
+		 * (e.g. the smart-centre upmixer needs a discrete Centre slot at
+		 * index 2), and reset every content's routing to the processor's own
+		 * default.  Without this, content whose mapping was computed for the
+		 * PREVIOUS processor (or no processor at all) keeps routing to
+		 * indices the new processor never reads -- for a mono stream, whose
+		 * no-processor default routes it straight to the DCP's Centre
+		 * channel, that silences the ENTIRE mix once a processor that only
+		 * reads channels 0/1 is selected, with no error shown anywhere.
+		 * Doing the reset here (rather than ad-hoc in individual callers,
+		 * e.g. the GPU export menu item) means every caller -- the DCP audio
+		 * panel's processor dropdown included -- gets it for free. */
+		auto min_channels = processor->out_channels();
+		if (min_channels % 2 == 1) {
+			++min_channels;
+		}
+		if (_audio_channels < min_channels) {
+			_audio_channels = min_channels;
+		}
+		for (auto content: _playlist->content()) {
+			if (content->audio) {
+				auto mapping = content->audio->mapping();
+				mapping.make_default(processor);
+				content->audio->set_mapping(mapping);
+			}
+		}
+	}
 }
 
 void
@@ -1539,8 +1741,20 @@ Film::maybe_add_content(weak_ptr<Job> j, vector<weak_ptr<Content>> const& weak_c
 
 	add_content(content);
 
+#ifdef DCPOMATIC_SLANG
+	maybe_match_source_bitrate();
+	maybe_smart_center_upmix();
+	maybe_analyse_audio_gain();
+#endif
+
+	bool const analyse_audio = Config::instance()->automatic_audio_analysis()
+#ifdef DCPOMATIC_SLANG
+		|| (Config::instance()->slang().enable && Config::instance()->slang().auto_gain)
+#endif
+		;
+
 	for (auto i: content) {
-		if (Config::instance()->automatic_audio_analysis() && !disable_audio_analysis) {
+		if (analyse_audio && !disable_audio_analysis) {
 			if (i->audio) {
 				auto playlist = make_shared<Playlist>();
 				playlist->add(shared_from_this(), i);
@@ -1583,6 +1797,331 @@ Film::add_content(vector<shared_ptr<Content>> const& content)
 		set_interop(false);
 	}
 }
+
+
+#ifdef DCPOMATIC_SLANG
+/** Kick off a background probe of the film's current source content, so
+ *  the JPEG2000 bit rate tracks each newly-imported video automatically
+ *  instead of only when the user explicitly runs "Make DCP using GPU".
+ *  Mirrors that menu action's own probe (dcpomatic.cc); this is the
+ *  content-add-time equivalent, called from maybe_add_content() once the
+ *  new content is actually in the playlist.
+ */
+void
+Film::maybe_match_source_bitrate()
+{
+	if (!Config::instance()->slang().enable) {
+		return;
+	}
+
+	if (!Config::instance()->slang().match_source_bitrate) {
+		return;
+	}
+
+	auto probe_job = make_shared<SlangBitrateProbeJob>(shared_from_this());
+	JobManager::instance()->add(probe_job);
+	boost::signals2::connection connection;
+	probe_job->when_finished(
+		connection, bind(&Film::slang_bitrate_probe_finished, this, _1, weak_ptr<SlangBitrateProbeJob>(probe_job))
+		);
+	_job_connections.push_back(connection);
+}
+
+
+/** Finished handler for the probe kicked off by maybe_match_source_bitrate().
+ *  Takes the specific job as a bound weak_ptr (rather than a single Film-level
+ *  member) so that two probes in flight at once -- two quick, separate content
+ *  adds -- can't clobber each other's result.
+ */
+void
+Film::slang_bitrate_probe_finished(Job::Result result, weak_ptr<SlangBitrateProbeJob> weak_job)
+{
+	if (result != Job::Result::RESULT_OK) {
+		return;
+	}
+
+	auto job = weak_job.lock();
+	if (!job || !job->rate()) {
+		return;
+	}
+
+	auto const cap = Config::instance()->maximum_video_bit_rate(VideoEncoding::JPEG2000);
+	auto const new_rate = slang_floor_cap_round_j2k_bit_rate(*job->rate(), frame_size(), video_frame_rate(), cap);
+	set_video_bit_rate(VideoEncoding::JPEG2000, new_rate);
+}
+
+
+/** Give a mono/stereo source the smart-centre L/C/R mix, for the simplified
+ *  interface only.
+ *
+ *  This lives here, and specifically on the line BEFORE
+ *  maybe_analyse_audio_gain(), because the upmix changes the mix whose peak
+ *  that analysis measures.  Choosing it afterwards (from the UI's own
+ *  content-change handler, which is where it started out) measured the wrong
+ *  mix and then had to cancel the running analysis and start another -- churn
+ *  that is both wasteful and, with the JobManager's one-job-at-a-time
+ *  scheduler, a way to leave the queue with a job that never gets picked up.
+ *
+ *  The full interface makes the same choice at export time instead (see
+ *  DOMFrame::jobs_make_dcp_gpu_continue), so gating on simple_ui leaves every
+ *  other route -- the CLI included -- behaving exactly as it did.
+ */
+void
+Film::maybe_smart_center_upmix()
+{
+	auto const slang = Config::instance()->slang();
+	if (!slang.enable || !slang.simple_ui || !slang.smart_center) {
+		return;
+	}
+
+	/* Before the early return below: a project that already HAS the processor
+	 * still needs its mono mapping brought forward (see the method's comment). */
+	migrate_smart_center_mono_mapping();
+
+	bool any_audio = false;
+	int max_channels = 0;
+	for (auto c: content()) {
+		if (c->audio) {
+			any_audio = true;
+			for (auto stream: c->audio->streams()) {
+				max_channels = std::max(max_channels, stream->channels());
+			}
+		}
+	}
+
+	if (_audio_processor) {
+		/* The film may have outgrown the upmixer; see the method's comment. */
+		maybe_retire_smart_center_upmix();
+		/* Never override a processor the user (or a template) chose. */
+		return;
+	}
+
+	if (_slang_smart_center_offered) {
+		/* Offered once already and the film has no processor, so the answer was
+		 * "none" -- from the DCP audio panel's None entry, which stores exactly
+		 * the same nullptr a fresh film has.  Re-offering would not just be
+		 * noise: set_audio_processor() resets EVERY content's AudioMapping to
+		 * the processor default, so a re-offer triggered by importing a second
+		 * file destroys hand-built routing on the file that was already there.
+		 */
+		return;
+	}
+
+	if (!any_audio || max_channels == 0 || max_channels > 2) {
+		/* Nothing to decide about yet -- do NOT mark the film as offered, or a
+		 * film whose audio arrives in a later import would never get the offer
+		 * it is entitled to. */
+		return;
+	}
+
+	_slang_smart_center_offered = true;
+
+	/* set_audio_processor() resets every content's mapping to the processor's
+	 * default and raises the film to the processor's minimum channel count;
+	 * widen to a full 5.1 essence so the extracted centre -- and the other 5.1
+	 * slots -- have somewhere conformant to land. */
+	set_audio_processor(AudioProcessor::from_id("smart-center-upmixer"));
+	if (_audio_channels < 6) {
+		set_audio_channels(6);
+	}
+}
+
+
+/** Retire an auto-installed smart-centre upmixer once the content outgrows it.
+ *
+ *  The upmixer DERIVES a centre from a mono/stereo pair.  A source that already
+ *  has a discrete centre needs nothing derived, and leaving the processor in
+ *  place does not merely waste a matrix -- it destroys channels.  The processor
+ *  has three input legs (L, R, mono), so SmartCenterUpmixer::
+ *  make_audio_mapping_default() routes only inputs 0 and 1 of a wider source;
+ *  a 5.1 master's C, LFE, Ls and Rs stay at zero and never reach the DCP, and
+ *  the centre that IS delivered is (L+R)/2 of the front pair rather than the
+ *  dialogue stem the master carries.  Nothing warned about it: the simplified
+ *  interface does not run Hints, and the only cue was four unrouted dots drawn
+ *  in the pipeline view's muted colour.
+ *
+ *  One ordinary sequence reaches it: import a stereo trailer, which installs the
+ *  processor, then import the 5.1 master.
+ *
+ *  ONLY the processor this code installed by itself is removed -- one the user
+ *  or a template chose is somebody's decision and is left alone.  The "offered"
+ *  flag stays SET afterwards, so this is one-shot in both directions: a later
+ *  stereo-only import cannot re-install it and reset everyone's mapping again.
+ */
+bool
+Film::maybe_retire_smart_center_upmix()
+{
+	if (!_slang_smart_center_offered || !_audio_processor
+	    || _audio_processor->id() != "smart-center-upmixer") {
+		return false;
+	}
+
+	for (auto c: content()) {
+		if (!c->audio) {
+			continue;
+		}
+		for (auto stream: c->audio->streams()) {
+			if (stream->channels() > 2) {
+				set_audio_processor(nullptr);
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+
+/** Bring a mono source that predates the L/C/R spread (2026-07-25) onto the
+ *  upmixer's mono leg.
+ *
+ *  The mapping is persisted per content in metadata.xml, so a project analysed
+ *  before that change still routes its mono stream to the L and R legs -- the
+ *  old default, which puts everything in C and leaves L' = R' = 0.  Changing
+ *  the processor's default alone would therefore be invisible on every existing
+ *  project, which is exactly the class of silent no-op the auto-gain digest had.
+ *
+ *  ONLY the exact old default is rewritten (mono in, both legs at unity,
+ *  nothing on the mono leg).  Any other mapping is somebody's deliberate
+ *  routing and is left alone.
+ *
+ *  ONE-SHOT per film (_slang_mono_mapping_migrated).  "Once moved, the pattern
+ *  no longer matches" is not enough on its own, because the user can put it
+ *  back: mapping mono to both stereo legs at unity is how you ask this
+ *  processor for cinema-correct centre-ONLY mono, and it is three clicks in the
+ *  audio mapping grid.  Matching on the pattern for ever therefore reverted that
+ *  edit -- silently, into metadata.xml -- on every GPU export, simplified-panel
+ *  load and content import.
+ */
+bool
+Film::migrate_smart_center_mono_mapping()
+{
+	if (!_audio_processor || _audio_processor->id() != "smart-center-upmixer") {
+		return false;
+	}
+
+	if (_slang_mono_mapping_migrated) {
+		return false;
+	}
+	/* Set before the work, and regardless of whether anything matches: the
+	 * question this answers is "has this film been through the migration", not
+	 * "did the migration change something".  Dirty explicitly -- when nothing
+	 * matched there is no content change to do it, and an unsaved flag means the
+	 * migration runs again next session, which is the whole defect. */
+	_slang_mono_mapping_migrated = true;
+	set_dirty(true);
+
+	auto changed = false;
+	for (auto c: content()) {
+		if (!c->audio) {
+			continue;
+		}
+		auto mapping = c->audio->mapping();
+		if (mapping.input_channels() != 1 || mapping.output_channels() <= SmartCenterUpmixer::MONO_INPUT) {
+			continue;
+		}
+		if (mapping.get(0, 0) != 1 || mapping.get(0, 1) != 1 || mapping.get(0, SmartCenterUpmixer::MONO_INPUT) != 0) {
+			continue;
+		}
+		mapping.set(0, 0, 0);
+		mapping.set(0, 1, 0);
+		mapping.set(0, SmartCenterUpmixer::MONO_INPUT, 1);
+		c->audio->set_mapping(mapping);
+		changed = true;
+	}
+
+	return changed;
+}
+
+
+/** Kick off the GPU audio analysis + auto-gain pre-pass as soon as content is
+ *  added (mirroring maybe_match_source_bitrate), so the mix is normalised to
+ *  just under -3.5 dBFS on import rather than only at "Make DCP using GPU"
+ *  time.  The job applies an ABSOLUTE, idempotent correction (it backs out its
+ *  own previously-baked contribution via slang_auto_gain_db()), so running it
+ *  now AND again at export never accumulates.  A second content add cancels the
+ *  in-flight job and restarts it (the job only mutates gain at the very end of
+ *  run(), so a superseded one never reaches the set_gain loop) — two additive
+ *  gain jobs racing is the one genuinely unsafe case.
+ */
+void
+Film::maybe_analyse_audio_gain()
+{
+	if (!Config::instance()->slang().enable) {
+		return;
+	}
+
+	if (!Config::instance()->slang().auto_gain) {
+		return;
+	}
+
+	bool any_audio = false;
+	for (auto c: content()) {
+		if (c->audio) {
+			any_audio = true;
+			break;
+		}
+	}
+	if (!any_audio) {
+		return;
+	}
+
+	if (auto existing = _slang_audio_gain_job.lock()) {
+		if (!existing->finished()) {
+			existing->cancel();
+		}
+	}
+
+	auto gain_job = make_shared<SlangAudioAnalyseJob>(shared_from_this());
+	_slang_audio_gain_job = gain_job;
+	JobManager::instance()->add(gain_job);
+	boost::signals2::connection connection;
+	gain_job->when_finished(
+		connection, bind(&Film::slang_audio_gain_finished, this, _1, weak_ptr<SlangAudioAnalyseJob>(gain_job))
+		);
+	_job_connections.push_back(connection);
+}
+
+
+/** Finished handler for the content-add-time gain job.  The job itself applies
+ *  the gain + records slang_auto_gain_db(), so there is nothing to do here on
+ *  success; this exists for the bound-weak_ptr race-safety pattern (a cancelled
+ *  or superseded job must not act) that mirrors slang_bitrate_probe_finished.
+ */
+void
+Film::slang_audio_gain_finished(Job::Result, weak_ptr<SlangAudioAnalyseJob>)
+{
+}
+
+
+void
+Film::set_slang_auto_gain(double db, string digest)
+{
+	/* No FilmProperty / signal: the gain application (AudioContent::set_gain)
+	 * that precedes this already marked the film changed, so these fields are
+	 * persisted with it; a no-change re-run leaves everything untouched. */
+	boost::mutex::scoped_lock lm(_slang_audio_mutex);
+	_slang_auto_gain_db = db;
+	_slang_audio_digest = digest;
+}
+
+
+/** Record the per-DCP-channel peak/RMS the last GPU audio analysis measured, so
+ *  the simplified UI can draw the audio pipeline for a film it did not analyse
+ *  in this session.  Like set_slang_auto_gain() this deliberately emits no
+ *  FilmProperty change: it is written from the analysis job's own thread
+ *  alongside the gain it belongs to, and the gain application that precedes it
+ *  has already marked the film changed.  Values are the NATURAL (pre-auto-gain)
+ *  levels, linear.
+ */
+void
+Film::set_slang_audio_stats(vector<float> peak, vector<float> rms)
+{
+	boost::mutex::scoped_lock lm(_slang_audio_mutex);
+	_slang_audio_channel_peak = std::move(peak);
+	_slang_audio_channel_rms = std::move(rms);
+}
+#endif
 
 
 void
@@ -1649,6 +2188,9 @@ void
 Film::remove_content(shared_ptr<Content> c)
 {
 	_playlist->remove(c);
+#ifdef DCPOMATIC_SLANG
+	slang_forget_auto_gain_if_no_audio();
+#endif
 	maybe_set_container_and_resolution();
 }
 
@@ -2060,8 +2602,59 @@ void
 Film::remove_content(ContentList c)
 {
 	_playlist->remove(c);
+#ifdef DCPOMATIC_SLANG
+	slang_forget_auto_gain_if_no_audio();
+#endif
 	maybe_set_container_and_resolution();
 }
+
+
+#ifdef DCPOMATIC_SLANG
+/** slang_auto_gain_db() describes a gain baked into content that may have just
+ *  been removed.  A surviving value is backed out of the NEXT analysis as if it
+ *  were still applied, so the natural peak that analysis reports -- and the
+ *  absolute gain it stores -- drift by that amount, compounding on every
+ *  remove/add cycle: remove a -30 dBFS source, add a -1 dBFS one, and the jobs
+ *  panel claims "mix peaked at -27.5 dB, gain increased by 24.0 dB" (in the
+ *  success colour) for a run that in fact REDUCED the mix. Nothing is left to
+ *  back out once no audio content remains, so forget it.
+ *
+ *  This is not the same case as the digest changing (a trim, a gain edit): there
+ *  the content -- and the gain baked into it -- is still present, which is why
+ *  SlangAudioAnalyseJob's idempotency depends on the value surviving that.
+ */
+void
+Film::slang_forget_auto_gain_if_no_audio()
+{
+	for (auto i: _playlist->content()) {
+		if (i->audio) {
+			return;
+		}
+	}
+
+	/* Stop any analysis still running on the mix that has just gone.  It samples
+	 * the content list once at the top of run() and then calls
+	 * set_slang_auto_gain()/set_slang_audio_stats() unconditionally at the end,
+	 * so a job left running would re-record the very gain and digest being
+	 * cleared here -- for content that no longer exists, and with its per-content
+	 * gain loop applying it to nothing.  cancel() lands promptly because
+	 * SlangAudioAnalyseJob::analyse() calls set_progress() per Player callback,
+	 * which is an interruption point.
+	 */
+	if (auto existing = _slang_audio_gain_job.lock()) {
+		if (!existing->finished()) {
+			existing->cancel();
+		}
+		_slang_audio_gain_job.reset();
+	}
+
+	boost::mutex::scoped_lock lm(_slang_audio_mutex);
+	_slang_auto_gain_db = 0;
+	_slang_audio_digest.clear();
+	_slang_audio_channel_peak.clear();
+	_slang_audio_channel_rms.clear();
+}
+#endif
 
 void
 Film::audio_analysis_finished()
@@ -2241,8 +2834,13 @@ Film::use_template(optional<string> name)
 	_reel_length = _template_film->_reel_length;
 	_chain = _template_film->_chain;
 	_distributor = _template_film->_distributor;
-	_facility = _template_film->_facility;
-	_studio = _template_film->_studio;
+	/* _facility and _studio are deliberately NOT copied from the template, for
+	 * the same reason _audio_language never has been: they are seeded fresh
+	 * from Config in the constructor (Config::default_facility()/default_studio()),
+	 * and the "no template chosen" case reads a cached default.xml that was
+	 * snapshotted once, the first time any film was ever made in this config
+	 * profile -- overwriting the constructor's live Config read with it would
+	 * silently freeze out any later change to the Preferences default. */
 	_territory_type = _template_film->_territory_type;
 	_release_territory = _template_film->_release_territory;
 }

@@ -30,11 +30,16 @@
 #include "dcpomatic_log.h"
 #include "encode_server_description.h"
 #include "encode_server_finder.h"
+#include "exceptions.h"
 #include "film.h"
 #include "cpu_j2k_encoder_thread.h"
 #ifdef DCPOMATIC_GROK
 #include "grok/context.h"
 #include "grok_j2k_encoder_thread.h"
+#endif
+#ifdef DCPOMATIC_SLANG
+#include "slang_config.h"
+#include "slang_j2k_encoder_thread.h"
 #endif
 #include "remote_j2k_encoder_thread.h"
 #include "j2k_encoder.h"
@@ -43,7 +48,10 @@
 #include "util.h"
 #include "writer.h"
 #include <libcxml/cxml.h>
+#include <algorithm>
 #include <iostream>
+#include <string>
+#include <vector>
 
 #include "i18n.h"
 
@@ -130,6 +138,8 @@ J2KEncoder::~J2KEncoder()
 }
 
 
+
+
 void
 J2KEncoder::servers_list_changed()
 {
@@ -139,11 +149,41 @@ J2KEncoder::servers_list_changed()
 #else
 	auto const grok_enable = false;
 #endif
+#ifdef DCPOMATIC_SLANG
+	/* GUI/config switch (Preferences → GPU (Slang)) or the original env
+	 * flag — either enables the GPU path. */
+	auto const slang_enable = slang_path_enabled();
+#else
+	auto const slang_enable = false;
+#endif
 
-	auto const cpu = (grok_enable || config->only_servers_encode()) ? 0 : config->master_encoding_threads();
-	auto const gpu = grok_enable ? config->master_encoding_threads() : 0;
+	/* Optional heterogeneous CPU+GPU encode (opt-in via DCPOMATIC_SLANG_HETERO):
+	 * normally, when the Slang GPU path is on we run GPU feeder threads only
+	 * (cpu=0), exactly as before.  When DCPOMATIC_SLANG_HETERO is set, we ALSO
+	 * keep a CPU (OpenJPEG) pool running so CPU cores and GPU(s) both drain the
+	 * shared frame queue.  NOTE: measured to REGRESS on a fast-CPU / single-slow-
+	 * GPU box (the in-order writer stalls behind the ~10x-slower GPU frames), so
+	 * it is off by default; useful on CPU-poor or GPU-rich machines.
+	 * DCPOMATIC_SLANG_GPU_THREADS sets the Slang feeder-thread count (default:
+	 * heterogeneous=2, otherwise the full master pool).  Grok is unchanged. */
+	bool const slang_hetero = slang_enable && getenv("DCPOMATIC_SLANG_HETERO");
+	int slang_gpu = 0;
+	if (slang_enable) {
+		char const* g = getenv("DCPOMATIC_SLANG_GPU_THREADS");
+		slang_gpu = g ? atoi(g) : (slang_hetero ? 2 : config->master_encoding_threads());
+		if (slang_gpu < 1) {
+			slang_gpu = 1;
+		}
+		if (slang_gpu > config->master_encoding_threads()) {
+			slang_gpu = config->master_encoding_threads();
+		}
+	}
+	auto const cpu = (grok_enable || slang_enable || config->only_servers_encode())
+		? (slang_hetero ? std::max(1, config->master_encoding_threads() - slang_gpu) : 0)
+		: config->master_encoding_threads();
+	auto const gpu = grok_enable ? config->master_encoding_threads() : slang_gpu;
 
-	LOG_GENERAL("Thread counts from: grok={}, only_servers={}, master={}", grok_enable ? "yes" : "no", config->only_servers_encode() ? "yes" : "no", config->master_encoding_threads());
+	LOG_GENERAL("Thread counts from: grok={}, slang={}, hetero={}, only_servers={}, master={}, cpu={}, gpu={}", grok_enable ? "yes" : "no", slang_enable ? "yes" : "no", slang_hetero ? "yes" : "no", config->only_servers_encode() ? "yes" : "no", config->master_encoding_threads(), cpu, gpu);
 	remake_threads(cpu, gpu, EncodeServerFinder::instance()->servers());
 }
 
@@ -203,7 +243,13 @@ J2KEncoder::end()
 	/* Keep waking workers until the queue is empty */
 	while (!_queue.empty()) {
 		rethrow();
+#ifdef DCPOMATIC_SLANG
+		/* Timed for the same reason as in encode(): all-threads-dead must
+		   surface the stored exception, not deadlock. */
+		_full_condition.timed_wait(lock, boost::posix_time::milliseconds(500));
+#else
 		_full_condition.wait(lock);
+#endif
 	}
 	lock.unlock();
 
@@ -215,6 +261,17 @@ J2KEncoder::end()
 	rethrow();
 
 	LOG_GENERAL(N_("Mopping up {}"), _queue.size());
+
+	/* An "A8" guard used to sit here: while the Slang GPU path could run the HT
+	   (JPEG 2000 Part 15) block coder, the mop-up loop below -- which encodes
+	   whatever is left in the queue locally with OpenJPEG, i.e. Part 1 -- would
+	   have spliced Part-1 frames into an HTJ2K reel MXF, so it refused to run
+	   and failed the export instead.  The HT coder was removed from this
+	   integration on 2026-07-31 (Part 15 is not what a DCI DCP carries) and MQ
+	   (Part 1) is now the only coder, so the local mop-up produces the same
+	   codestream family the GPU threads do and there is nothing left to
+	   protect.  Anything that ever reintroduces a second coder has to
+	   reintroduce this guard with it. */
 
 	/* The following sequence of events can occur in the above code:
 	     1. a remote worker takes the last image off the queue
@@ -295,10 +352,21 @@ J2KEncoder::encode(shared_ptr<PlayerVideo> pv, DCPTime time)
 
 	/* Wait until the queue has gone down a bit.  Allow one thing in the queue even
 	   when there are no threads.
+
+	   DCPOMATIC_SLANG: the wait must be timed and re-check rethrow() — if every
+	   encoder thread has died with a stored exception (e.g. the Slang thread
+	   refusing to encode with the wrong coder), nothing will ever pop the queue
+	   or signal this condition, and an untimed wait deadlocks the export
+	   instead of failing it with the stored error.
 	*/
 	while (_queue.size() >= (threads * 2) + 1) {
 		LOG_TIMING("decoder-sleep queue={} threads={}", _queue.size(), threads);
+#ifdef DCPOMATIC_SLANG
+		rethrow();
+		_full_condition.timed_wait(queue_lock, boost::posix_time::milliseconds(500));
+#else
 		_full_condition.wait(queue_lock);
+#endif
 		LOG_TIMING("decoder-wake queue={} threads={}", _queue.size(), threads);
 	}
 
@@ -422,6 +490,47 @@ J2KEncoder::remake_threads(int cpu, int gpu, list<EncodeServerDescription> serve
 	}
 
 	remove_threads(gpu, current_gpu_threads, is_grok_thread);
+#endif
+
+#ifdef DCPOMATIC_SLANG
+	/* GPU (Slang/Vulkan, via the external frame server) */
+
+	auto const is_slang_thread = [](shared_ptr<J2KEncoderThread> thread) {
+		return static_cast<bool>(dynamic_pointer_cast<SlangJ2KEncoderThread>(thread));
+	};
+
+	auto const current_slang_threads = std::count_if(_threads.begin(), _threads.end(), is_slang_thread);
+
+	/* Multi-GPU: DCPOMATIC_SLANG_SOCKET may be a comma-separated list of sockets
+	 * (one frame_server process per GPU). Round-robin the Slang feeder threads
+	 * across them so the GPUs run in parallel — separate processes dodge the
+	 * Python GIL that makes thread-based multi-GPU give zero speedup. */
+	auto const slang_config = Config::instance()->slang();
+	std::vector<std::string> sockets;
+	{
+		char const* sp = getenv("DCPOMATIC_SLANG_SOCKET");
+		std::string s = sp ? sp : slang_config.socket;
+		size_t pos = 0, comma;
+		while ((comma = s.find(',', pos)) != std::string::npos) {
+			if (comma > pos) sockets.push_back(s.substr(pos, comma - pos));
+			pos = comma + 1;
+		}
+		if (pos < s.size()) sockets.push_back(s.substr(pos));
+		if (sockets.empty()) sockets.push_back("/tmp/j2k_frames.sock");
+	}
+	/* An "A9" hunk used to sit here forcing the block coder to MQ under
+	 * DCPOMATIC_SLANG_HETERO, because that mode shares one reel MXF between the
+	 * OpenJPEG (Part-1) CPU threads and the Slang GPU thread(s) and an HT
+	 * (Part-15) GPU thread would have made the track a mix of two codestream
+	 * families.  The HT coder was removed on 2026-07-31, so every producer of
+	 * that shared MXF is Part 1 unconditionally and there is nothing to force. */
+	for (auto i = current_slang_threads; i < gpu; ++i) {
+		auto thread = make_shared<SlangJ2KEncoderThread>(*this, sockets[i % sockets.size()]);
+		thread->start();
+		_threads.push_back(thread);
+	}
+
+	remove_threads(gpu, current_slang_threads, is_slang_thread);
 #endif
 
 	/* Remote */

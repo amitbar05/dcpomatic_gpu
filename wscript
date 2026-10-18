@@ -88,6 +88,26 @@ def configure(conf):
     if conf.options.target_windows_64 or conf.options.target_windows_32:
         conf.load('winres')
 
+    # The Slang GPU integration is switched on by putting -DDCPOMATIC_SLANG in
+    # CXXFLAGS.  waf's dependency scanner reads env.DEFINES, NOT CXXFLAGS, so
+    # left at that every "#include" sitting behind "#ifdef DCPOMATIC_SLANG" is
+    # invisible to it: editing e.g. src/wx/slang_simple_panel.h rebuilds
+    # NOTHING, and a tool that allocates a class whose layout just changed keeps
+    # the old, smaller sizeof().  That is not a stale-looking build, it is a
+    # heap overflow -- it cost a debugging session to a SIGSEGV inside GTK's
+    # size negotiation.  Mirror the flag into DEFINES so the scanner sees it.
+    # Prefix match over BOTH flag lists, not an exact-string test for one
+    # spelling: -DDCPOMATIC_SLANG=1, or the flag arriving via CPPFLAGS, would
+    # otherwise build a Slang-enabled binary with the scanner still blind, which
+    # is the silent-heap-corruption case this block exists to prevent.  And it
+    # is reported, so a mis-spelled flag shows up at configure time instead of
+    # as a SIGSEGV inside GTK three edits later.
+    slang = any(f.startswith('-DDCPOMATIC_SLANG')
+                for f in conf.env.CXXFLAGS + conf.env.CPPFLAGS)
+    conf.msg('Slang GPU integration', 'yes' if slang else 'no')
+    if slang and 'DCPOMATIC_SLANG=1' not in conf.env.DEFINES:
+        conf.env.append_value('DEFINES', 'DCPOMATIC_SLANG=1')
+
     if vars(conf.options)['c++17']:
         cpp_std = '17'
         conf.env.XMLPP_API = '4.0'
@@ -737,6 +757,21 @@ def build(bld):
             bld.add_manual_dependency(bld.path.find_node(dep), bld.path.find_node('src/lib/grok/messenger.h'))
 
         bld.add_manual_dependency(bld.path.find_node('src/wx/full_config_dialog.cc'), bld.path.find_node('src/wx/grok/gpu_config_panel.h'))
+
+    # Same story for the Slang GPU integration's header-only preferences page.
+    bld.add_manual_dependency(bld.path.find_node('src/wx/full_config_dialog.cc'), bld.path.find_node('src/wx/slang_gpu_config_panel.h'))
+
+    # ...and its header-only GPU-export confirmation dialog, included by the main tool.
+    bld.add_manual_dependency(bld.path.find_node('src/tools/dcpomatic.cc'), bld.path.find_node('src/wx/slang_gpu_export_dialog.h'))
+
+    # ...and the header-only look-and-feel toolkit the simplified interface is
+    # drawn with, which has no .cc of its own to hang the dependency off.
+    for dep in (
+            'src/wx/slang_simple_panel.cc',
+            'src/wx/slang_simple_settings_dialog.cc',
+            'src/wx/slang_audio_pipeline_view.cc',
+    ):
+        bld.add_manual_dependency(bld.path.find_node(dep), bld.path.find_node('src/wx/slang_ui_theme.h'))
 
     bld.recurse('src')
     bld.recurse('graphics')

@@ -77,6 +77,10 @@ class Film;
 class Job;
 class Log;
 class Playlist;
+#ifdef DCPOMATIC_SLANG
+class SlangBitrateProbeJob;
+class SlangAudioAnalyseJob;
+#endif
 struct atmos_encrypted_passthrough_test;
 struct recover_test_2d_encrypted;
 
@@ -260,6 +264,65 @@ public:
 	int audio_channels() const {
 		return _audio_channels;
 	}
+
+#ifdef DCPOMATIC_SLANG
+	/** @return the uniform gain (dB) the Slang auto-gain pre-pass currently
+	 *  has baked into every audio content, so a re-run can back it out and
+	 *  apply an ABSOLUTE correction instead of accumulating (idempotent). */
+	double slang_auto_gain_db() const {
+		boost::mutex::scoped_lock lm(_slang_audio_mutex);
+		return _slang_auto_gain_db;
+	}
+	/** Record the Slang auto-gain contribution (+ the audio-mix digest it was
+	 *  computed for). Called by SlangAudioAnalyseJob after it applies gain. */
+	void set_slang_auto_gain(double db, std::string digest);
+	std::string slang_audio_digest() const {
+		boost::mutex::scoped_lock lm(_slang_audio_mutex);
+		return _slang_audio_digest;
+	}
+	/** @return per-DCP-channel NATURAL (pre-auto-gain) sample peak measured by
+	 *  the last GPU audio analysis, linear; empty if never analysed. */
+	std::vector<float> slang_audio_channel_peak() const {
+		boost::mutex::scoped_lock lm(_slang_audio_mutex);
+		return _slang_audio_channel_peak;
+	}
+	/** @return per-DCP-channel NATURAL (pre-auto-gain) RMS, linear; empty if
+	 *  never analysed. */
+	std::vector<float> slang_audio_channel_rms() const {
+		boost::mutex::scoped_lock lm(_slang_audio_mutex);
+		return _slang_audio_channel_rms;
+	}
+	void set_slang_audio_stats(std::vector<float> peak, std::vector<float> rms);
+	/** Move a mono source still mapped to the smart-centre upmixer's L/R legs
+	 *  onto its own leg, so an already-analysed project picks up the L/C/R
+	 *  spread. Idempotent, and only rewrites the exact pre-2026-07-25 default.
+	 *  Public because the export path runs it before measuring the mix.
+	 *  @return true if a mapping was actually changed -- in which case the mix
+	 *  has changed and its measured peak is stale. */
+	bool migrate_smart_center_mono_mapping();
+	/** Retire an auto-installed smart-centre upmixer once the film's content has
+	 *  outgrown it (any stream with more than two channels).
+	 *
+	 *  The upmixer DERIVES a centre from a mono/stereo pair; a source that has a
+	 *  discrete centre needs nothing derived, and leaving it in place silently
+	 *  destroys channels -- its mapping default routes only L and R, so a 5.1
+	 *  master's C, LFE, Ls and Rs never reach the DCP.  Only ever removes the one
+	 *  this code installed by itself, never a processor the user or a template
+	 *  chose, and only once (the "offered" flag stays set).
+	 *
+	 *  Public and separate from maybe_smart_center_upmix() because both routes
+	 *  that can install the processor -- content import and Jobs -> Make DCP
+	 *  using GPU -- must also be able to retire it, and the export route is not
+	 *  gated on the simplified interface.
+	 *  @return true if the processor was removed. */
+	bool maybe_retire_smart_center_upmix();
+	/** Kick off the GPU audio analysis + auto-gain pre-pass for the film's
+	 *  current content.  Called automatically when content is added; also
+	 *  callable from the UI after it changes something the mix depends on (the
+	 *  simplified interface does this when it selects the smart-centre upmix),
+	 *  which supersedes any in-flight run rather than racing it. */
+	void maybe_analyse_audio_gain();
+#endif
 
 	bool three_d() const {
 		return _three_d;
@@ -491,6 +554,12 @@ private:
 	void playlist_length_change();
 	void maybe_add_content(std::weak_ptr<Job>, std::vector<std::weak_ptr<Content>> const& weak_content, bool disable_audio_analysis);
 	void audio_analysis_finished();
+#ifdef DCPOMATIC_SLANG
+	void maybe_match_source_bitrate();
+	void maybe_smart_center_upmix();
+	void slang_bitrate_probe_finished(Job::Result result, std::weak_ptr<SlangBitrateProbeJob> weak_job);
+	void slang_audio_gain_finished(Job::Result result, std::weak_ptr<SlangAudioAnalyseJob> weak_job);
+#endif
 	void check_settings_consistency();
 	void maybe_set_container_and_resolution();
 	void maybe_set_interop();
@@ -600,6 +669,57 @@ private:
 	boost::signals2::scoped_connection _playlist_length_change_connection;
 	std::list<boost::signals2::connection> _job_connections;
 	std::list<boost::signals2::connection> _audio_analysis_connections;
+
+#ifdef DCPOMATIC_SLANG
+	/** dB the Slang auto-gain pre-pass currently has baked into every audio
+	 *  content (0 = none). Persisted so idempotency survives save/reload. */
+	double _slang_auto_gain_db = 0;
+	/** per-DCP-channel natural peak/RMS from the last analysis (linear) */
+	std::vector<float> _slang_audio_channel_peak;
+	std::vector<float> _slang_audio_channel_rms;
+	/** audio-mix digest _slang_auto_gain_db was computed for; a re-run whose
+	 *  digest matches skips the (expensive) audio replay. */
+	std::string _slang_audio_digest;
+	/** Drop the recorded auto-gain once the film has no audio content left to
+	 *  have it baked into; see the definition for why removal invalidates it
+	 *  while an ordinary edit does not. */
+	void slang_forget_auto_gain_if_no_audio();
+	/** Guards the four members above.  They are written from
+	 *  SlangAudioAnalyseJob::run() on the job's own thread and read on the UI
+	 *  thread (metadata(), the getters, SlangAudioPipelineView) -- the set_gain()
+	 *  calls the job makes just before these post a ContentChange that has the UI
+	 *  thread walking _slang_audio_channel_peak in metadata() while run() is
+	 *  still assigning it. */
+	mutable boost::mutex _slang_audio_mutex;
+	/** the in-flight content-add-time gain job, so a second content add can
+	 *  cancel-and-restart it instead of racing two additive mutations. */
+	std::weak_ptr<SlangAudioAnalyseJob> _slang_audio_gain_job;
+	/** True once this film has been offered the smart-centre upmixer, whatever
+	 *  it did with the offer.
+	 *
+	 *  Needed because "the user chose no processor" and "nobody has ever
+	 *  chosen" are the SAME state otherwise: the DCP audio panel's "None" entry
+	 *  stores exactly nullptr, which is also what a fresh film has. Without this
+	 *  flag, every later content import re-offers the upmixer to a film the user
+	 *  deliberately left plain -- and Film::set_audio_processor() resets EVERY
+	 *  content's AudioMapping to the processor default, so hand-built routing on
+	 *  content that was already in the film is destroyed, with no prompt and no
+	 *  undo. */
+	bool _slang_smart_center_offered = false;
+	/** True once migrate_smart_center_mono_mapping() has run on this film.
+	 *
+	 *  The migration matches on the mapping PATTERN alone (mono in, both stereo
+	 *  legs at unity, nothing on the mono leg), and that pattern is ALSO the one
+	 *  a user sets deliberately to get cinema-correct centre-ONLY mono -- three
+	 *  clicks in the audio mapping grid, which sets exactly linear 1. Without a
+	 *  marker the migration is not idempotent against the user: it silently
+	 *  reverted that edit on every GPU export, every simplified-panel load and
+	 *  every content import, and wrote the revert into metadata.xml.
+	 *
+	 *  Defaults to false for a metadata.xml that predates it, so genuinely old
+	 *  projects still get migrated exactly once. */
+	bool _slang_mono_mapping_migrated = false;
+#endif
 
 };
 

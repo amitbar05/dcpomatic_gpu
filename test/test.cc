@@ -596,6 +596,59 @@ check_xml(
 
 	auto ref_children = ref->get_children ();
 	auto test_children = test->get_children ();
+
+	/* The `ignore` list is also applied to CHILDREN, before the count check
+	 * below.  Without this, adding an element to the written XML can never be
+	 * tested against a golden file: the size comparison fires before the
+	 * recursion that would have consulted `ignore`, so the test can only be
+	 * satisfied by editing the golden file itself.  The golden files for this
+	 * fork's tests live in the upstream-owned `test/data` submodule, which is
+	 * not ours to edit -- so the fork's own additions (the <Slang> config
+	 * section, the film's three Slang* metadata tags) made three tests
+	 * permanently red.
+	 *
+	 * An ignored ELEMENT must take its neighbouring whitespace-only CONTENT
+	 * node with it: libxml++ returns the pretty-printer's newline/indent runs
+	 * as text nodes interleaved between the elements, so removing an element
+	 * alone leaves its whitespace behind and the count is STILL off by one per
+	 * removal (measured: 86 vs 89 before this, both sides filtered).  Dropping
+	 * the following whitespace-only node -- the one the pretty-printer emits
+	 * after every element -- removes exactly the orphan, and applies the same
+	 * rule to both sides, so the counts stay comparable.
+	 *
+	 * Callers that pass an empty list (every upstream test) are unaffected. */
+	auto const is_ignored = [&ignore](xmlpp::Node* n) {
+		auto el = dynamic_cast<xmlpp::Element*>(n);
+		return el && find(ignore.begin(), ignore.end(), el->get_name()) != ignore.end ();
+	};
+	auto const is_whitespace = [](xmlpp::Node* n) {
+		auto cn = dynamic_cast<xmlpp::ContentNode*>(n);
+		if (!cn || dynamic_cast<xmlpp::Element*>(n)) {
+			return false;
+		}
+		auto const& s = cn->get_content ();
+		return s.find_first_not_of (" 	\r\n") == std::string::npos;
+	};
+	auto const drop_ignored = [&](xmlpp::Node::NodeList& kids) {
+		xmlpp::Node::NodeList out;
+		bool drop_next_whitespace = false;
+		for (auto n : kids) {
+			if (is_ignored (n)) {
+				drop_next_whitespace = true;
+				continue;
+			}
+			if (drop_next_whitespace && is_whitespace (n)) {
+				drop_next_whitespace = false;
+				continue;
+			}
+			drop_next_whitespace = false;
+			out.push_back (n);
+		}
+		kids.swap (out);
+	};
+	drop_ignored (ref_children);
+	drop_ignored (test_children);
+
 	string context;
 	if (ref_file && test_file) {
 		context = fmt::format(" comparing {} and {}", ref_file->string(), test_file->string());
