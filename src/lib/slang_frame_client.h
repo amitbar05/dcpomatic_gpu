@@ -104,11 +104,20 @@ public:
 		if (_fd >= 0) {
 			return true;
 		}
+		/* sun_path is 108 bytes: a longer configured path is silently
+		 * TRUNCATED, and connect() then either fails with ENOENT or, worse,
+		 * succeeds against a different socket that happens to own the
+		 * truncated name. An empty path fails every frame with a blank
+		 * "Could not reach the GPU frame server at " message. Both settings
+		 * dialogs write this from a free-text box, so validate here. */
+		struct sockaddr_un addr;
+		if (_path.empty() || _path.size() >= sizeof(addr.sun_path)) {
+			return false;
+		}
 		_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
 		if (_fd < 0) {
 			return false;
 		}
-		struct sockaddr_un addr;
 		memset(&addr, 0, sizeof(addr));
 		addr.sun_family = AF_UNIX;
 		strncpy(addr.sun_path, _path.c_str(), sizeof(addr.sun_path) - 1);
@@ -516,6 +525,17 @@ private:
 		}
 		auto const status = get_u32(resp + 4);
 		auto const length = get_u64(resp + 8);
+		/* The peer controls this field. MAX_PAYLOAD (1 GiB) is the protocol's
+		 * own bound (src/dcp/frame_protocol.py); without it a 64-bit length
+		 * makes the client allocate and zero-fill an arbitrary size before it
+		 * validates anything (std::length_error at >= 2^63, OOM below that).
+		 * A status other than 0/1 is not a protocol status: clamping it to -1
+		 * keeps a large u32 from reading as a NEGATIVE int and being misrouted
+		 * into the "socket is dead" branch, discarding the server's message. */
+		if (length > (1ull << 30) || status > 1) {
+			disconnect();
+			return -1;
+		}
 		out.resize(length);
 		if (length && !recv_exact(out.data(), length)) {
 			disconnect();

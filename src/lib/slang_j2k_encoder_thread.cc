@@ -182,6 +182,29 @@ SlangJ2KEncoderThread::verify_encode_contract(std::vector<uint8_t> const& j2c, D
 		throw std::runtime_error("The GPU frame server returned data that is not a JPEG2000 codestream.");
 	}
 	auto const rsiz = static_cast<uint16_t>((j2c[6] << 8) | j2c[7]);
+	/* (1b) Identity: the SIZ geometry must be THIS frame's geometry. A response
+	 * carrying a different frame's codestream (worker mix-up, a stale cached
+	 * frame) has a valid SOC/SIZ, a plausible Rsiz and a size under the cap,
+	 * so family + size alone cannot catch it. Xsiz/Ysiz/XOsiz/YOsiz are
+	 * big-endian uint32 at bytes 8/12/16/20 of the codestream. */
+	if (j2c.size() >= 24) {
+		auto const be32 = [](uint8_t const* p) {
+			return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+			       (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+		};
+		auto const xsiz = be32(&j2c[8]), ysiz = be32(&j2c[12]);
+		auto const xosiz = be32(&j2c[16]), yosiz = be32(&j2c[20]);
+		auto const size = frame.get_size();
+		if (xsiz - xosiz != static_cast<uint32_t>(size.width) ||
+		    ysiz - yosiz != static_cast<uint32_t>(size.height)) {
+			LOG_ERROR(N_("Slang encoder: frame {} has SIZ geometry {}x{}, but the frame is {}x{}"),
+				  frame_index, xsiz - xosiz, ysiz - yosiz, size.width, size.height);
+			throw std::runtime_error(fmt::format(
+				"The GPU frame server returned a {}x{} codestream for a {}x{} frame "
+				"(frame {}).  The server mixed up frames — restart frame_server.py.",
+				xsiz - xosiz, ysiz - yosiz, size.width, size.height, frame_index));
+		}
+	}
 	if ((rsiz & 0x4000) != 0) {
 		LOG_ERROR(N_("Slang encoder: frame {} Rsiz=0x{:04x} has the extended-capabilities bit set (JPEG 2000 Part 15 / HTJ2K)"),
 			  frame_index, rsiz);

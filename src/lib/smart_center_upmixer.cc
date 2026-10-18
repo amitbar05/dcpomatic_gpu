@@ -128,9 +128,14 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 	/* A film pinned to fewer channels than the mono leg's index has no leg to
 	 * read; the mono term then falls out and the stereo maths is untouched. */
 	auto const have_mono = in->channels() > MONO_INPUT;
+	/* L/R are read unconditionally below; a film pinned to 1 channel (metadata
+	 * can set that directly — Film::set_audio_channels does not clamp) has no
+	 * data()[1], and data() is a vector of exactly channels() pointers. */
+	auto const have_left = in->channels() > 0;
+	auto const have_right = in->channels() > 1;
 	for (int i = 0; i < in->frames(); ++i) {
-		auto const left = in->data()[0][i];
-		auto const right = in->data()[1][i];
+		auto const left = have_left ? in->data()[0][i] : 0.0f;
+		auto const right = have_right ? in->data()[1][i] : 0.0f;
 		auto const mono = have_mono ? in->data()[MONO_INPUT][i] : 0.0f;
 		if (N >= 3) {
 			/* Centre extraction for stereo, centre-dominant spread
