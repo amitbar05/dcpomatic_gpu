@@ -48,6 +48,7 @@
 #include "util.h"
 #include "writer.h"
 #include <libcxml/cxml.h>
+#include <fmt/format.h>
 #include <algorithm>
 #include <iostream>
 #include <string>
@@ -281,6 +282,7 @@ J2KEncoder::end()
 
 	     So just mop up anything left in the queue here.
 	*/
+	int cpu_fallback_frames = 0;
 	for (auto & i: _queue) {
 #ifdef DCPOMATIC_GROK
 		if (Config::instance()->grok().enable) {
@@ -292,7 +294,8 @@ J2KEncoder::end()
 #else
 		{
 #endif
-			LOG_GENERAL(N_("Encode left-over frame {}"), i.index());
+			LOG_ERROR(N_("Encode left-over frame {}: the GPU path did not return it, so it is being encoded on the CPU and the export will FAIL"), i.index());
+			++cpu_fallback_frames;
 			try {
 				_writer.write(
 					make_shared<dcp::ArrayData>(i.encode_locally()),
@@ -310,6 +313,22 @@ J2KEncoder::end()
 	delete _context;
 	_context = nullptr;
 #endif
+
+	if (cpu_fallback_frames > 0) {
+		/* A leftover frame is one the Slang threads could not encode (their
+		 * encode_locked() returns {} on a transport error, and run() requeues
+		 * it). Encoding it locally here bypasses the GPU frame server's
+		 * rate/geometry contract and verify_encode_contract, so the reel is
+		 * not the one the film asked for. Delivering it silently was the
+		 * round-25 finding; fail loudly instead — the caller's job reports
+		 * this and leaves no package behind. */
+		throw std::runtime_error(fmt::format(
+			"{} frame(s) reached the end of the export without a GPU encode and had to be "
+			"encoded on the CPU.  They bypassed the GPU frame server's rate and geometry "
+			"contract, so this DCP is not a valid GPU export.  Check the encoder log, "
+			"restart frame_server.py, and export again.",
+			cpu_fallback_frames));
+	}
 }
 
 

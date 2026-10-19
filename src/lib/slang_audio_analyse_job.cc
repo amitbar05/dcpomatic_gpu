@@ -32,8 +32,10 @@
 #include "player.h"
 #include "playlist.h"
 #include <fmt/format.h>
+#include <boost/thread.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 
@@ -192,11 +194,40 @@ using namespace boost::placeholders;
 #endif
 
 
+/* The socket this job talks to.
+ *
+ * Same precedence as J2KEncoder::encode() (j2k_encoder.cc): the
+ * DCPOMATIC_SLANG_SOCKET environment variable wins over the saved config, and a
+ * multi-GPU comma-separated list resolves to its FIRST socket. The two halves of
+ * one pipeline must not be able to talk to different servers — before this the
+ * audio pre-pass ignored the env var while the encoder honoured it. The audio
+ * analysis is one accumulating session, so it must live on one server. */
+static std::string
+slang_audio_socket()
+{
+	char const* env = getenv("DCPOMATIC_SLANG_SOCKET");
+	std::string s = env ? env : Config::instance()->slang().socket;
+	auto const comma = s.find(',');
+	if (comma != std::string::npos) {
+		s = s.substr(0, comma);
+	}
+	if (s.empty()) {
+		s = "/tmp/j2k_frames.sock";
+	}
+	return s;
+}
+
+
 SlangAudioAnalyseJob::SlangAudioAnalyseJob(shared_ptr<const Film> film)
 	: Job(film)
-	, _client(new SlangFrameClient(Config::instance()->slang().socket))
+	, _client(new SlangFrameClient(slang_audio_socket()))
 {
-
+	/* Job::cancel() interrupts and JOINS this thread from the UI thread; the
+	 * client polls this between 200 ms socket waits so cancelling cannot
+	 * freeze the application on a wedged server. */
+	_client->set_interrupt_check([] {
+		return boost::this_thread::interruption_requested();
+	});
 }
 
 
@@ -265,19 +296,31 @@ SlangAudioAnalyseJob::analyse(shared_ptr<const AudioBuffers> b, DCPTime time)
 	_local_frames += frames;
 
 	if (!_gpu_failed) {
-		/* Interleave this callback's planar samples onto the tail of the
-		 * batch buffer (frame-major, the J2KA wire layout). */
-		auto const base = static_cast<size_t>(_batch_frames) * channels;
-		_batch.resize(base + static_cast<size_t>(frames) * channels);
-		for (int c = 0; c < channels; ++c) {
-			auto const* d = b->data()[c];
-			for (int i = 0; i < frames; ++i) {
-				_batch[base + static_cast<size_t>(i) * channels + c] = d[i];
-			}
-		}
-		_batch_frames += frames;
-		if (_batch_frames >= static_cast<int64_t>(AUDIO_BATCH_SECONDS) * _film->audio_frame_rate()) {
+		/* A channel-count change between callbacks means the samples already
+		 * in the batch were interleaved at a DIFFERENT stride. Flush them at
+		 * their own stride before appending; the old code used the CURRENT
+		 * callback's `channels` for the whole buffer and then recovered the
+		 * count by division, silently re-interpreting the earlier audio. */
+		if (_batch_frames > 0 && channels != _batch_channels) {
 			flush_audio_batch();
+		}
+		if (!_gpu_failed) {
+			if (_batch_frames == 0) {
+				_batch_channels = channels;
+			}
+			auto const stride = static_cast<size_t>(_batch_channels);
+			auto const base = static_cast<size_t>(_batch_frames) * stride;
+			_batch.resize(base + static_cast<size_t>(frames) * stride);
+			for (int c = 0; c < channels; ++c) {
+				auto const* d = b->data()[c];
+				for (int i = 0; i < frames; ++i) {
+					_batch[base + static_cast<size_t>(i) * stride + c] = d[i];
+				}
+			}
+			_batch_frames += frames;
+			if (_batch_frames >= static_cast<int64_t>(AUDIO_BATCH_SECONDS) * _film->audio_frame_rate()) {
+				flush_audio_batch();
+			}
 		}
 	}
 
@@ -292,9 +335,27 @@ void
 SlangAudioAnalyseJob::flush_audio_batch()
 {
 	if (_gpu_failed || _batch_frames == 0) {
+		if (_batch_frames == 0) {
+			_batch_channels = 0;
+		}
 		return;
 	}
-	auto const channels = static_cast<int>(_batch.size() / _batch_frames);
+	auto const channels = _batch_channels;
+	if (channels <= 0 ||
+	    _batch.size() != static_cast<size_t>(_batch_frames) * channels) {
+		/* Internal invariant: the batch is one stride by construction (a
+		 * channel change flushes above). Never send a buffer whose layout
+		 * cannot be stated — fall back to the local accumulators instead. */
+		LOG_ERROR(N_("Slang audio analysis: batch stride is inconsistent "
+			     "({} samples, {} frames, {} channels); measuring locally"),
+			  _batch.size(), _batch_frames, channels);
+		_gpu_failed = true;
+		_used_gpu = false;
+		_batch.clear();
+		_batch_frames = 0;
+		_batch_channels = 0;
+		return;
+	}
 	SlangFrameClient::AudioStats stats;
 	std::vector<uint8_t> err;
 	auto const rc = _client->analyze_audio(
@@ -332,6 +393,7 @@ SlangAudioAnalyseJob::flush_audio_batch()
 	}
 	_batch.clear();
 	_batch_frames = 0;
+	_batch_channels = 0;
 }
 
 

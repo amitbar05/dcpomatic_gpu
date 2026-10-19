@@ -190,6 +190,10 @@ private:
 	std::unique_ptr<SlangFrameClient> _client;
 	std::vector<float> _batch;           ///< accumulated interleaved samples
 	int64_t _batch_frames = 0;           ///< frames buffered in _batch
+	/** Channels per frame in `_batch`. Explicit: the callback's channel count
+	 *  is NOT a safe stride for data appended by earlier callbacks (a content
+	 *  change can alter it), so analyse() flushes when it changes. */
+	int _batch_channels = 0;
 	double _local_peak = 0;              ///< fallback / cross-check accumulator
 	std::vector<double> _local_channel_peak;   ///< per-channel local peak
 	std::vector<double> _local_channel_sumsq;  ///< per-channel local sum of squares

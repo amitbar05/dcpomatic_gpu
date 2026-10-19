@@ -42,6 +42,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <mutex>
 #include <random>
 #include <string>
@@ -54,6 +56,7 @@
 #include <utility>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -65,6 +68,14 @@
 class SlangFrameClient
 {
 public:
+	/* Protocol bounds (src/dcp/frame_protocol.py): the largest DCI raster is
+	 * 8192 wide/tall and no payload may exceed 1 GiB. Both are enforced HERE,
+	 * client-side, before a size is computed or a buffer allocated — a frame
+	 * dimension taken from a caller (or a response length from the peer) must
+	 * not be able to drive an overflow/OOM. */
+	static uint32_t constexpr MAX_DIM = 8192;
+	static size_t constexpr MAX_PAYLOAD = 1ull << 30;
+
 	explicit SlangFrameClient(std::string socket_path)
 		: _path(std::move(socket_path))
 	{
@@ -99,6 +110,18 @@ public:
 	 *  is the one the user has to go and start something on. */
 	std::string const& path() const { return _path; }
 
+	/** Install a cancellation predicate polled between short socket waits.
+	 *
+	 * The owning job's thread calls set_interrupt_check() with
+	 * `boost::this_thread::interruption_requested`. `Job::cancel()` interrupts
+	 * and then JOINS that thread from the UI thread, and
+	 * boost::thread::interrupt() cannot break a blocking syscall — so before
+	 * this, pressing Cancel during a wedged server froze the whole application
+	 * until the 180 s socket timeout (or SIGKILL). The waits below now poll in
+	 * 200 ms slices, check this predicate, and give up within a slice.
+	 * Default-empty predicate = no cancellation checks (the standalone tests). */
+	void set_interrupt_check(std::function<bool()> f) { _interrupt = std::move(f); }
+
 	bool connect()
 	{
 		if (_fd >= 0) {
@@ -129,20 +152,22 @@ public:
 		 *
 		 * A server that ACCEPTS a request and then wedges -- a GPU driver hang,
 		 * a SIGSTOP on the terminal the README tells you to run it in, a cold
-		 * shader compile that never completes -- left recv_exact() parked in a
-		 * syscall with nothing to wake it.  That is not merely a slow export:
-		 * SlangAudioAnalyseJob flushes its audio batch from a Player callback,
-		 * and Job::cancel() interrupts and then JOINS that thread from the UI
-		 * thread.  boost::thread::interrupt() cannot break a blocking syscall,
-		 * so pressing Cancel -- or simply removing the audio content, which
-		 * cancels the job for you -- froze the whole application until SIGKILL.
+		 * shader compile that never completes -- would otherwise leave
+		 * recv_exact() parked in a syscall with nothing to wake it.  That is not
+		 * merely a slow export: SlangAudioAnalyseJob flushes its audio batch
+		 * from a Player callback, and Job::cancel() interrupts and then JOINS
+		 * that thread from the UI thread, which froze the whole application
+		 * until SIGKILL.
 		 *
-		 * Deliberately longer than the server's own 120 s per-frame timeout, so
-		 * a legitimately slow frame is never cut off; this bounds only the case
-		 * where no answer is coming at all.  Every caller already treats a false
-		 * from send_all/recv_exact as a transport failure and disconnects, and
-		 * both loops bail on r <= 0, so a timed-out read needs no new handling
-		 * -- it becomes the "server unavailable" path that already exists. */
+		 * The waits themselves are `poll()` slices (POLL_SLICE_MS) with an
+		 * interrupt predicate and a 180 s overall deadline per call — see
+		 * wait_ready(). The SO_*TIMEO below is a belt-and-braces backstop for a
+		 * single syscall, deliberately longer than the server's own 120 s
+		 * per-frame timeout so a legitimately slow frame is never cut off.
+		 * Every caller already treats a false from send_all/recv_exact as a
+		 * transport failure and disconnects, so a cancelled or timed-out wait
+		 * needs no new handling -- it becomes the "server unavailable" path
+		 * that already exists. */
 		struct timeval tv;
 		tv.tv_sec = 180;
 		tv.tv_usec = 0;
@@ -167,6 +192,9 @@ public:
 	int encode(uint32_t H, uint32_t W, uint32_t index,
 		   uint16_t const* xyz, std::vector<uint8_t>& out)
 	{
+		if (!frame_dims_ok(H, W)) {
+			return -1;
+		}
 		auto const bytes = static_cast<size_t>(H) * W * 3 * sizeof(uint16_t);
 		return request("J2KF", H, W, index,
 			       reinterpret_cast<uint8_t const*>(xyz), bytes, out);
@@ -188,6 +216,9 @@ public:
 	int encode_rgb48(uint32_t H, uint32_t W, uint32_t index,
 			 uint16_t const* rgb, std::vector<uint8_t>& out)
 	{
+		if (!frame_dims_ok(H, W)) {
+			return -1;
+		}
 		auto const bytes = static_cast<size_t>(H) * W * 3 * sizeof(uint16_t);
 		return request("J2KG", H, W, index,
 			       reinterpret_cast<uint8_t const*>(rgb), bytes, out);
@@ -202,6 +233,9 @@ public:
 	 *  larger size, drop_shm(), or destruction. */
 	uint16_t* shm_pixels(size_t bytes)
 	{
+		if (bytes > MAX_PAYLOAD) {
+			return nullptr;
+		}
 		if (_shm_ptr && _shm_size >= bytes) {
 			return static_cast<uint16_t*>(_shm_ptr);
 		}
@@ -487,8 +521,11 @@ private:
 	int shm_request(char const magic[4], uint32_t H, uint32_t W, uint32_t index,
 			std::vector<uint8_t>& out)
 	{
-		if (_shm_name.empty() ||
-		    _shm_size < static_cast<size_t>(H) * W * 3 * sizeof(uint16_t)) {
+		if (!frame_dims_ok(H, W)) {
+			return -1;
+		}
+		auto const needed = static_cast<uint64_t>(H) * W * 3 * sizeof(uint16_t);
+		if (_shm_name.empty() || _shm_size < needed) {
 			return -1;
 		}
 		return request(magic, H, W, index,
@@ -500,6 +537,9 @@ private:
 		    uint8_t const* payload, size_t payload_bytes,
 		    std::vector<uint8_t>& out)
 	{
+		if (payload_bytes > MAX_PAYLOAD) {
+			return -1;
+		}
 		if (!connect()) {
 			return -1;
 		}
@@ -532,7 +572,7 @@ private:
 		 * A status other than 0/1 is not a protocol status: clamping it to -1
 		 * keeps a large u32 from reading as a NEGATIVE int and being misrouted
 		 * into the "socket is dead" branch, discarding the server's message. */
-		if (length > (1ull << 30) || status > 1) {
+		if (length > MAX_PAYLOAD || status > 1) {
 			disconnect();
 			return -1;
 		}
@@ -584,8 +624,13 @@ private:
 
 	bool send_all(uint8_t const* data, size_t n)
 	{
+		auto const deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(SOCKET_DEADLINE_S);
 		size_t sent = 0;
 		while (sent < n) {
+			if (!wait_ready(POLLOUT, deadline)) {
+				return false;
+			}
 			auto r = ::send(_fd, data + sent, n - sent, MSG_NOSIGNAL);
 			if (r <= 0) {
 				return false;
@@ -597,8 +642,13 @@ private:
 
 	bool recv_exact(uint8_t* data, size_t n)
 	{
+		auto const deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(SOCKET_DEADLINE_S);
 		size_t got = 0;
 		while (got < n) {
+			if (!wait_ready(POLLIN, deadline)) {
+				return false;
+			}
 			auto r = ::recv(_fd, data + got, n - got, 0);
 			if (r <= 0) {
 				return false;
@@ -608,6 +658,58 @@ private:
 		return true;
 	}
 
+	static bool frame_dims_ok(uint32_t H, uint32_t W)
+	{
+		return H > 0 && W > 0 && H <= MAX_DIM && W <= MAX_DIM;
+	}
+
+	/* Wait for `events` on the socket in short slices.
+	 *
+	 * Returns true when the socket is ready, false on error, interruption, or
+	 * the 180 s overall deadline. The slice is what makes cancellation
+	 * observable: `poll` returns every POLL_SLICE_MS even when nothing happens,
+	 * so the owning job's interrupt predicate is checked ~5 times a second
+	 * instead of once per blocked syscall. */
+	bool wait_ready(short events, std::chrono::steady_clock::time_point deadline)
+	{
+		for (;;) {
+			if (_interrupt && _interrupt()) {
+				return false;
+			}
+			auto const now = std::chrono::steady_clock::now();
+			if (now >= deadline) {
+				return false;
+			}
+			auto const left = std::chrono::duration_cast<std::chrono::milliseconds>(
+				deadline - now).count();
+			int const slice = static_cast<int>(
+				std::min<int64_t>(POLL_SLICE_MS, std::max<int64_t>(1, left)));
+			struct pollfd pfd;
+			pfd.fd = _fd;
+			pfd.events = events;
+			pfd.revents = 0;
+			int const r = ::poll(&pfd, 1, slice);
+			if (r < 0) {
+				if (errno == EINTR) {
+					continue;      /* re-check the predicate */
+				}
+				return false;
+			}
+			if (r > 0) {
+				if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+					return false;
+				}
+				if (pfd.revents & events) {
+					return true;
+				}
+			}
+			/* r == 0: the slice elapsed; loop to re-check cancellation. */
+		}
+	}
+
+	static int constexpr POLL_SLICE_MS = 200;
+	static int constexpr SOCKET_DEADLINE_S = 180;
+
 	std::string _path;
 	int _fd = -1;
 	uint64_t _generation = 0;
@@ -615,6 +717,9 @@ private:
 	void* _shm_ptr = nullptr;
 	size_t _shm_size = 0;
 	std::string _shm_name;
+	/* Polled between short socket waits; empty = never cancelled (standalone
+	 * harnesses). See set_interrupt_check(). */
+	std::function<bool()> _interrupt;
 };
 
 #endif

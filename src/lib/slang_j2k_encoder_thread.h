@@ -45,7 +45,15 @@ public:
 private:
 	std::shared_ptr<dcp::ArrayData> encode_locked(DCPVideo const& frame);
 	bool maybe_send_tables(ColourConversion const& conversion);
-	void maybe_send_options(DCPVideo const& frame);
+	/** Send this connection's per-frame options. @return true when the server
+	 *  has them (or is a pre-J2KO server running its own defaults, logged
+	 *  loudly); false when the send failed at the transport level and the
+	 *  caller must REQUEUE the frame instead of encoding it options-less. */
+	bool maybe_send_options(DCPVideo const& frame);
+	/** Count a transport failure and either return an empty frame (the base
+	 *  run() requeues it after backoff()) or throw after ~30 consecutive
+	 *  failures. Shared by the options and encode paths. */
+	std::shared_ptr<dcp::ArrayData> requeue_transport_failure();
 	void verify_encode_contract(std::vector<uint8_t> const& j2c, DCPVideo const& frame) const;
 	/** Per-frame J2K target rate. A 3D film's video_bit_rate() is the TOTAL
 	 *  rate for both eyes, but each eye is a separate frame here, so a stereo

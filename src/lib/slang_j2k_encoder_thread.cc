@@ -42,6 +42,7 @@
 #include "util.h"
 #include <dcp/rgb_xyz.h>
 #include <dcp/transfer_function.h>
+#include <boost/thread.hpp>
 #include <fmt/format.h>
 #include <stdexcept>
 
@@ -67,10 +68,17 @@ SlangJ2KEncoderThread::SlangJ2KEncoderThread(J2KEncoder& encoder, string socket_
 	, _client(new SlangFrameClient(std::move(socket_path)))
 {
 	_shm_disabled = getenv("DCPOMATIC_SLANG_NO_SHM") != nullptr;
+	/* Job::cancel() interrupts and JOINS this thread from the UI thread. A
+	 * blocking socket read cannot be interrupted, so the client polls this
+	 * predicate between 200 ms waits and gives up promptly instead of freezing
+	 * the application for up to the 180 s socket timeout. */
+	_client->set_interrupt_check([] {
+		return boost::this_thread::interruption_requested();
+	});
 }
 
 
-void
+bool
 SlangJ2KEncoderThread::maybe_send_options(DCPVideo const& frame)
 {
 	/* Per-connection options ("J2KO"): the film's real bitrate and fps, so the
@@ -97,13 +105,23 @@ SlangJ2KEncoderThread::maybe_send_options(DCPVideo const& frame)
 	 * that may run on a fresh connection (the in-frame shm/rgb48 fallbacks
 	 * reconnect internally) — a reconnect loses the server's per-connection
 	 * options exactly like it loses the colour tables, and a frame encoded
-	 * options-less runs at the server's DEFAULT bit rate.  Cheap when nothing
-	 * changed (the generation check early-returns). */
-	if (_options_disabled || !_client->connect()) {
-		return;
+	 * options-less runs at the server's DEFAULT bit rate.
+	 *
+	 * RETURNS false on a transport failure so the caller can REQUEUE the frame
+	 * (return {} + backoff); encoding it options-less is exactly the silent
+	 * default-rate export this function exists to prevent. The one exception is
+	 * a server proven not to speak J2KO at all (two transport failures): it is
+	 * sticky-disabled at LOG_ERROR level, because such a server may have been
+	 * started with flags that match the film. Cheap when nothing changed (the
+	 * generation check early-returns). */
+	if (_options_disabled) {
+		return true;             /* documented pre-J2KO fallback (logged) */
+	}
+	if (!_client->connect()) {
+		return false;
 	}
 	if (_options_generation == _client->generation()) {
-		return;
+		return true;
 	}
 	std::vector<uint8_t> err;
 	auto const rc = _client->set_options(
@@ -111,18 +129,20 @@ SlangJ2KEncoderThread::maybe_send_options(DCPVideo const& frame)
 	if (rc == 0) {
 		_options_generation = _client->generation();
 		_options_transport_failures = 0;
+		return true;
 	} else if (rc < 0) {
 		/* Transport failure: either a pre-J2KO server (drops the connection
 		 * on the unknown magic — permanent) or a transient network blip
-		 * (would succeed on the next connection).  Allow one retry on a
+		 * (would succeed on the next connection). Allow one retry on a
 		 * fresh generation before going sticky, so one blip does not
 		 * permanently downgrade a J2KO-capable server to its defaults. */
 		if (++_options_transport_failures < 2) {
-			LOG_GENERAL_NC(N_("Slang encoder: options (J2KO) transport failure; will retry once on the next connection"));
-			return;
+			LOG_GENERAL_NC(N_("Slang encoder: options (J2KO) transport failure; requeueing the frame and retrying once on the next connection"));
+			return false;
 		}
 		LOG_ERROR(N_("Slang encoder: server does not speak options (J2KO); this DCP will be encoded at the server's own bit rate, not the film's"));
 		_options_disabled = true;
+		return true;
 	} else {
 		auto const message = string(reinterpret_cast<char const*>(err.data()), err.size());
 		LOG_ERROR(N_("Slang encoder: server refused options ({}); cannot set the film's bit rate and frame rate"), message);
@@ -132,6 +152,40 @@ SlangJ2KEncoderThread::maybe_send_options(DCPVideo const& frame)
 			"--bitrate-mbps/--fps matching the film.",
 			message));
 	}
+}
+
+
+shared_ptr<dcp::ArrayData>
+SlangJ2KEncoderThread::requeue_transport_failure()
+{
+	/* Bound this the way the rc>0 branch in encode_locked() bounds a
+	 * structured server error -- and with its OWN counter, because the two
+	 * failures differ in shape.  A structured error is about one frame, so it
+	 * counts against _last_failed_index; a socket that will not open fails
+	 * EVERY index, so that counter would reset on every frame and never trip.
+	 *
+	 * Without this the export simply never ends: with the frame server not
+	 * running, every Slang thread requeues its frame, sleeps a second and
+	 * tries again, for ever.  The job sits at 0 %, no dialog appears, and
+	 * nothing reaches store_encode_thread_exception() for the producer to
+	 * rethrow -- and by then jobs_make_dcp_gpu_continue() has persisted
+	 * slang.enable, so every later export does it again.  The audio pre-pass
+	 * does not warn either: it falls back to measuring locally and finishes
+	 * OK.
+	 *
+	 * ~30 s of a completely unreachable server is well past any restart or
+	 * hiccup worth riding out. */
+	_backoff = 1;
+	++_consecutive_transport_failures;
+	if (_consecutive_transport_failures >= 30) {
+		throw std::runtime_error(fmt::format(
+			"Could not reach the GPU frame server at {} for {} frames in a row.  "
+			"Start frame_server.py, or turn the GPU encoder off in "
+			"Preferences -> GPU (Slang).",
+			_client->path(),
+			_consecutive_transport_failures));
+	}
+	return {};
 }
 
 
@@ -304,7 +358,9 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 	std::vector<uint8_t> data;
 	bool rgb48_transport_failed = false;
 
-	maybe_send_options(frame);
+	if (!maybe_send_options(frame)) {
+		return requeue_transport_failure();
+	}
 
 	/* I2: try the RGB48 path (GPU-side convert_to_xyz) first. */
 	if (!_rgb48_disabled) {
@@ -314,12 +370,23 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 			 * can — no client-side pixel buffer, no socket payload. */
 			uint16_t* dst = _shm_disabled ? nullptr : _client->shm_pixels(bytes);
 			bool const use_shm = dst != nullptr;
+			if (!use_shm && !_shm_disabled) {
+				/* A LOCAL /dev/shm failure (a full tmpfs, EACCES) is sticky.
+				 * Without this, every frame paid 8 shm_open attempts for the
+				 * rest of the export — the review's "retried every frame"
+				 * defect. Only the local failure lands here; a server that
+				 * does not speak shm is detected on the request path below. */
+				_shm_disabled = true;
+				_client->drop_shm();
+			}
 			if (!use_shm) {
 				_rgb.resize(samples);
 				dst = _rgb.data();
 			}
 			if (frame.rgb48(dst)) {
-				maybe_send_options(frame);   // tables send below may open a fresh connection
+				if (!maybe_send_options(frame)) {   // tables send below may open a fresh connection
+					return requeue_transport_failure();
+				}
 				if (maybe_send_tables(*conversion)) {
 					int rc;
 					if (use_shm) {
@@ -337,7 +404,9 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 							 * disable shm only if the retry shows the server
 							 * alive, so a dead server doesn't cost the
 							 * optimization once it comes back. */
-							maybe_send_options(frame);   // the retry runs on a fresh connection
+							if (!maybe_send_options(frame)) {   // the retry runs on a fresh connection
+								return requeue_transport_failure();
+							}
 							if (maybe_send_tables(*conversion)) {
 								rc = _client->encode_rgb48(H, W, index, dst, data);
 							} else {
@@ -394,6 +463,11 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 	 * segment when available (T2.31), else the local scratch buffer. */
 	uint16_t* xdst = _shm_disabled ? nullptr : _client->shm_pixels(bytes);
 	bool const xyz_shm = xdst != nullptr;
+	if (!xyz_shm && !_shm_disabled) {
+		/* Local /dev/shm failure — sticky, exactly as in the RGB48 path above. */
+		_shm_disabled = true;
+		_client->drop_shm();
+	}
 	if (!xyz_shm) {
 		_xyz.resize(samples);
 		xdst = _xyz.data();
@@ -402,7 +476,9 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 
 	/* An rgb48/tables/shm failure above may have dropped + re-established the
 	 * connection; the server forgot this connection's options with it. */
-	maybe_send_options(frame);
+	if (!maybe_send_options(frame)) {
+		return requeue_transport_failure();
+	}
 
 	int rc;
 	if (xyz_shm) {
@@ -411,7 +487,9 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 			/* rc<0 ONLY (transport/setup): rc>0 is a structured per-frame
 			 * server error over a delivered shm frame — let it fall through to
 			 * the rc>0 branch below without sticky-disabling shm for the run. */
-			maybe_send_options(frame);   // the payload retry runs on a fresh connection
+			if (!maybe_send_options(frame)) {   // the payload retry runs on a fresh connection
+				return requeue_transport_failure();
+			}
 			rc = _client->encode(H, W, index, xdst, data);
 			if (rc >= 0) {
 				LOG_GENERAL_NC(N_("Slang encoder: server does not speak shm frames; using socket payloads"));
@@ -429,34 +507,7 @@ SlangJ2KEncoderThread::encode_locked(DCPVideo const& frame)
 
 	if (rc < 0) {
 		LOG_ERROR(N_("Slang encoder: transport error for frame {}"), frame.index());
-		_backoff = 1;
-		/* Bound this the way the rc>0 branch below already bounds a structured
-		 * server error -- and with its OWN counter, because the two failures
-		 * differ in shape.  A structured error is about one frame, so it counts
-		 * against _last_failed_index; a socket that will not open fails EVERY
-		 * index, so that counter would reset on every frame and never trip.
-		 *
-		 * Without this the export simply never ends: with the frame server not
-		 * running, every Slang thread requeues its frame, sleeps a second and
-		 * tries again, for ever.  The job sits at 0 %, no dialog appears, and
-		 * nothing reaches store_encode_thread_exception() for the producer to
-		 * rethrow -- and by then jobs_make_dcp_gpu_continue() has persisted
-		 * slang.enable, so every later export does it again.  The audio pre-pass
-		 * does not warn either: it falls back to measuring locally and finishes
-		 * OK.
-		 *
-		 * ~30 s of a completely unreachable server is well past any restart or
-		 * hiccup worth riding out. */
-		++_consecutive_transport_failures;
-		if (_consecutive_transport_failures >= 30) {
-			throw std::runtime_error(fmt::format(
-				"Could not reach the GPU frame server at {} for {} frames in a row.  "
-				"Start frame_server.py, or turn the GPU encoder off in "
-				"Preferences -> GPU (Slang).",
-				_client->path(),
-				_consecutive_transport_failures));
-		}
-		return {};
+		return requeue_transport_failure();
 	}
 	if (rc > 0) {
 		auto const message = string(reinterpret_cast<char const*>(data.data()), data.size());
