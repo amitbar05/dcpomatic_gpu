@@ -234,6 +234,10 @@ public:
 	uint16_t* shm_pixels(size_t bytes)
 	{
 		if (bytes > MAX_PAYLOAD) {
+			/* A request beyond the protocol's bound can never be mapped; report
+			 * it through the SAME once-per-process warning as a failed mmap so
+			 * the caller's fallback is visible, not silent. */
+			warn_shm_unavailable("size", EINVAL);
 			return nullptr;
 		}
 		if (_shm_ptr && _shm_size >= bytes) {
