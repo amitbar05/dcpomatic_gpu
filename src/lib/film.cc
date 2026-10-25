@@ -1763,7 +1763,25 @@ Film::maybe_add_content(weak_ptr<Job> j, vector<weak_ptr<Content>> const& weak_c
 
 	bool const analyse_audio = Config::instance()->automatic_audio_analysis()
 #ifdef DCPOMATIC_SLANG
-		|| (Config::instance()->slang().enable && Config::instance()->slang().auto_gain)
+		/* The Slang path measures the peak it actually needs on the GPU
+		 * (SlangAudioAnalyseJob, which writes nothing: the gain goes into
+		 * the film itself), so this CPU analysis exists only for the
+		 * surfaces that read its cache file -- the full interface's Audio
+		 * dialog and TextPanel, and the pre-export hints dialog.
+		 *
+		 * Not in the simplified interface, though.  There the project
+		 * folder is created the moment the first video is added
+		 * (SlangSimplePanel::ensure_film), which is BEFORE the output
+		 * folder has been chosen, so auto-analysing here writes the cache
+		 * into a folder the user is about to move -- and
+		 * change_output_folder() then copies the whole project, analysis
+		 * included, to its new home and deletes the original.  The hints
+		 * dialog runs its own pass when the file is missing
+		 * (Hints::scan_content -> check_loudness) and writes it then, into
+		 * the folder that is by then final; `automatic_audio_analysis`
+		 * defaults to false upstream, so that is the normal DCP-o-matic
+		 * path, not a degraded one. */
+		|| ((Config::instance()->slang().enable && Config::instance()->slang().auto_gain) && !Config::instance()->slang().simple_ui)
 #endif
 		;
 
