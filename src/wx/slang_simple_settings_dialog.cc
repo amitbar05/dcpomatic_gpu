@@ -357,7 +357,8 @@ SlangSimpleSettingsDialog::build_picture(wxSizer* sizer)
 	_match_source_bitrate = new CheckBox(card, _("Set the bit rate from the source video"));
 	_match_source_bitrate->SetToolTip(
 		_("Probe what the source video was encoded at, scale it for the codec it used, and "
-		  "give the DCP a matching bit rate. Turn this off to always use the rate below.")
+		  "give the DCP a matching bit rate. Turn this off and new projects start from "
+		  "DCP-o-matic's own default instead, still capped at the rate below.")
 		);
 	card->body()->Add(_match_source_bitrate, 0, wxEXPAND);
 
@@ -427,7 +428,9 @@ SlangSimpleSettingsDialog::build_gpu(wxSizer* sizer)
 	_smart_center = new CheckBox(card, _("Give mono and stereo films a centre channel"));
 	_smart_center->SetToolTip(
 		_("Extract a centre from what the left and right channels have in common, and take it "
-		  "back out of them, so the dialogue comes from the centre speaker.")
+		  "back out of them, so the dialogue comes from the centre speaker. A mono source is "
+		  "spread across the three speakers instead -- the Sound card's picture shows which "
+		  "matrix your film gets.")
 		);
 	card->body()->Add(_smart_center, 0, wxEXPAND | wxTOP, card->FromDIP(4));
 

@@ -194,30 +194,64 @@ is_video_card_content(shared_ptr<const Content> content)
  *  them -- is passed straight through.
  */
 static void
+text_editing_shortcut(wxKeyEvent& ev, wxTextCtrl* text)
+{
+	if (!ev.ControlDown() || ev.ShiftDown() || ev.AltDown()) {
+		ev.Skip();
+		return;
+	}
+	switch (ev.GetKeyCode()) {
+	case 'A':
+		text->SelectAll();
+		break;
+	case 'C':
+		text->Copy();
+		break;
+	case 'V':
+		text->Paste();
+		break;
+	case 'X':
+		text->Cut();
+		break;
+	default:
+		ev.Skip();
+		break;
+	}
+}
+
+
+static void
 allow_text_editing_shortcuts(wxTextCtrl* text)
 {
 	text->Bind(wxEVT_CHAR_HOOK, [text](wxKeyEvent& ev) {
-		if (!ev.ControlDown() || ev.ShiftDown() || ev.AltDown()) {
+		text_editing_shortcut(ev, text);
+	});
+}
+
+
+/** The same guard for every text box inside a CONTAINER.
+ *
+ *  Used for the credits row, whose four boxes (the timecode's hours/minutes/
+ *  seconds/frames) are Timecode's privates and cannot be bound one by one.
+ *  wxEVT_CHAR_HOOK bubbles up from the focused control, so a single binding on
+ *  the container covers them all, and the edit is dispatched to whichever box
+ *  actually has focus.
+ *
+ *  The hazard is the Title box's, with one chord worse: Ctrl+V is *Paste
+ *  settings*, which does not merely open a dialog -- it silently overwrites the
+ *  open film's settings from the clipboard.  A credits timecode is typable for
+ *  every feature with a length, so the exposure is not a corner case.
+ */
+static void
+allow_text_editing_shortcuts(wxWindow* container)
+{
+	container->Bind(wxEVT_CHAR_HOOK, [](wxKeyEvent& ev) {
+		auto text = dynamic_cast<wxTextCtrl*>(wxWindow::FindFocus());
+		if (!text) {
 			ev.Skip();
 			return;
 		}
-		switch (ev.GetKeyCode()) {
-		case 'A':
-			text->SelectAll();
-			break;
-		case 'C':
-			text->Copy();
-			break;
-		case 'V':
-			text->Paste();
-			break;
-		case 'X':
-			text->Cut();
-			break;
-		default:
-			ev.Skip();
-			break;
-		}
+		text_editing_shortcut(ev, text);
 	});
 }
 
@@ -519,6 +553,12 @@ SlangSimplePanel::build_video_card(wxWindow* parent, wxSizer* sizer)
 	_credits_at = new Timecode<DCPTime>(_credits_row, false);
 	_credits_at->Changed.connect(boost::bind(&SlangSimplePanel::credits_changed, this));
 	credits_line->Add(_credits_at, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(8));
+
+	/* Four typable boxes, and the hidden menu bar's accelerators reach every
+	 * one of them: Ctrl+A opened the file chooser and Ctrl+V pasted clipboard
+	 * settings into the film.  Same guard the Title box has, bound on the row
+	 * because the timecode's boxes are its own privates. */
+	allow_text_editing_shortcuts(_credits_row);
 
 	_credits_end = new SlangFlatButton(_credits_row, _("At end of film"), SlangFlatButton::Kind::GHOST);
 	_credits_end->on_click([this]() { credits_at_end(); });
@@ -1352,6 +1392,12 @@ SlangSimplePanel::film_content_changed(ChangeType type, int)
 void
 SlangSimplePanel::content_layout_changed()
 {
+	/* Re-entered by choose_subtitle_language()'s per-track set_language();
+	 * see the guard there.  The refresh happens once, after the loop. */
+	if (_setting_subtitle_language) {
+		return;
+	}
+
 	/* The DCP the footer offered to open was made from the content that has
 	 * just changed, so it is no longer this project's DCP.  Cleared before
 	 * update_all(), which is what repaints the row. */
@@ -1484,6 +1530,14 @@ SlangSimplePanel::job_added(weak_ptr<Job> weak)
 		boost::bind(&SlangSimplePanel::analysis_finished, this, _1, weak_ptr<SlangAudioAnalyseJob>(audio_job))
 	);
 	_analysis_finished_connection = connection;
+	/* A digest-cache re-run can hand us a job that has already finished: the
+	 * when_finished() above then ran its handler INLINE, and that handler
+	 * stopped the timer -- which the start below would immediately begin
+	 * again, for a job that is over.  One 250 ms poll of a finished job, and
+	 * a timer left running until it notices. */
+	if (audio_job->finished()) {
+		return;
+	}
 	if (!_analysis_timer.IsRunning()) {
 		_analysis_timer.Start(ANALYSIS_POLL_MS);
 	}
@@ -1968,14 +2022,24 @@ SlangSimplePanel::choose_subtitle_language(weak_ptr<Content> weak)
 	}
 
 	/* Every text track in the file, not just the first: the file is one
-	 * language whichever track of it the name is later built from. */
+	 * language whichever track of it the name is later built from.
+	 *
+	 * Guarded: each set_language() emits ContentChange synchronously, and
+	 * the handler runs content_layout_changed() -> update_all() ->
+	 * update_subtitle_card(), which Clear(true)s the list sizer and
+	 * rebuilds every row button.  A k-track file therefore destroyed and
+	 * rebuilt the whole list k+1 times inside this one click, re-ran
+	 * apply_simple_defaults() and wrote metadata.xml k+1 times with it.
+	 * The nested refreshes are skipped and one runs at the end; the
+	 * CallAfter that reaches this function is what keeps the guard out of
+	 * the button's own dispatch. */
+	_setting_subtitle_language = true;
 	for (auto text: content->text) {
 		text->set_language(dialog.get());
 	}
+	_setting_subtitle_language = false;
 
-	update_subtitle_card();
-	update_output_card();
-	save();
+	content_layout_changed();
 }
 
 
@@ -2058,9 +2122,18 @@ SlangSimplePanel::change_output_folder()
 		 * -- and because deriving it in the sensitivity path would mean walking
 		 * JobManager under its own lock (see export_in_flight()). */
 		auto jobs = JobManager::instance()->get();
+		/* This film's jobs only.  The hazard is a job writing into the
+		 * folder about to be moved, and a job belongs to exactly one film
+		 * -- so another window's job, writing into ITS OWN project, does
+		 * not conflict with this move.  Scoping it also keeps the message
+		 * honest: the Progress card it points at shows this film's jobs
+		 * (see update_action_row), so an unfiltered check could refuse the
+		 * move for a job the user cannot see anywhere on this screen. */
 		auto const jobs_busy = std::any_of(
 			jobs.begin(), jobs.end(),
-			[](shared_ptr<const Job> job) { return !job->finished(); });
+			[this](shared_ptr<const Job> job) {
+				return !job->finished() && _film && job->film() == _film;
+			});
 		if (jobs_busy) {
 			error_dialog(
 				this,
@@ -2745,7 +2818,18 @@ SlangSimplePanel::update_action_row()
 	 * deny that the subtitles exist -- the ISDCF field falls back to "-XX", so a
 	 * QC tool reports the name and the package contradicting each other.  It is
 	 * one click to fix, on a button already sitting in the Subtitles card, so
-	 * ask for it rather than shipping a package that fails verification. */
+	 * ask for it rather than shipping a package that fails verification.
+	 *
+	 * BURNT-IN tracks are excluded, and the exclusion is the premise rather
+	 * than a convenience: only a used, NON-burnt track becomes a written
+	 * timed-text asset (DCPFilmEncoder::_non_burnt_subtitles is computed by
+	 * exactly that filter, dcp_film_encoder.cc), and only a written asset can
+	 * carry the missing-language error.  Counting burnt-in tracks made the row
+	 * claim an error the package does not have -- and, for a burnt-in stream
+	 * inside VIDEO content, one this screen cannot fix: that content is
+	 * filtered out of the Subtitles card, so no "Set language..." button
+	 * exists for it and Create DCP stayed dead with an instruction the user
+	 * could not follow. */
 	auto subtitles_need_language = false;
 	if (_film) {
 		for (auto content: _film->content()) {
@@ -2753,7 +2837,7 @@ SlangSimplePanel::update_action_row()
 				has_video = true;
 			}
 			for (auto text: content->text) {
-				if (text->use() && !text->language()) {
+				if (text->use() && !text->burn() && !text->language()) {
 					subtitles_need_language = true;
 				}
 			}
@@ -2770,12 +2854,19 @@ SlangSimplePanel::update_action_row()
 	 * The two are kept apart so the note can say which one is running: they
 	 * are very different waits (seconds against minutes on a feature), and
 	 * "Checking your video and measuring the sound..." for a job that is only
-	 * measuring is the kind of note that makes a user think it has hung. */
+	 * measuring is the kind of note that makes a user think it has hung.
+	 *
+	 * AND ONLY THIS FILM'S JOBS.  JobAdded is global -- job_added() above
+	 * already refuses a job queued against another film -- and JobManager
+	 * holds every open project's jobs at once, so without the filter a second
+	 * window's (or the batch converter's) examine/measurement of a DIFFERENT
+	 * film greyed this screen's Create DCP out for the length of it: minutes
+	 * on a feature, under a note about work this project does not depend on. */
 	auto examining = false;
 	auto measuring = false;
 	auto const jobs = JobManager::instance()->get();
 	for (auto job: jobs) {
-		if (job->finished()) {
+		if (job->finished() || !_film || job->film() != _film) {
 			continue;
 		}
 		if (dynamic_pointer_cast<ExamineContentJob>(job)) {
@@ -2798,10 +2889,17 @@ SlangSimplePanel::update_action_row()
 	 * export, not on every idle callback, so it cannot fight the user
 	 * scrolling back up. */
 	if (_progress_card) {
+		/* This film's jobs only, for the reason the busy scan above is
+		 * scoped: JobManager holds every open project's jobs, and another
+		 * window's running or failed job would otherwise raise this
+		 * screen's Progress card -- announcing progress on work this
+		 * project never queued, and hiding it again when that job ends. */
 		auto const show = std::any_of(
 			jobs.begin(), jobs.end(),
-			[](shared_ptr<const Job> job) { return !job->finished() || job->finished_in_error(); }
-			);
+			[this](shared_ptr<const Job> job) {
+				return (!job->finished() || job->finished_in_error())
+					&& _film && job->film() == _film;
+			});
 		if (_progress_card->IsShown() != show) {
 			_progress_card->Show(show);
 			_scroller->Layout();

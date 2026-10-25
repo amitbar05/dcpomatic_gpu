@@ -261,6 +261,10 @@ private:
 	/** set_use() re-enters apply_simple_defaults() through the synchronous
 	 *  ContentChange signal; the outer call is the one whose result is kept. */
 	bool _applying_defaults = false;
+	/** True while choose_subtitle_language() is writing a language to every
+	 * text track of one file: each write's synchronous ContentChange must
+	 * not rebuild the subtitle list (see content_layout_changed). */
+	bool _setting_subtitle_language = false;
 
 	wxScrolledWindow* _scroller = nullptr;
 	wxSizerItem* _left_margin = nullptr;
