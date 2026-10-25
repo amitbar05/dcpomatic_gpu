@@ -77,7 +77,22 @@ static int const DCPOMATIC_DEFAULT_BIT_RATE_MBPS = 150;
 
 
 SlangSimpleSettingsDialog::SlangSimpleSettingsDialog(wxWindow* parent, shared_ptr<Film> film)
-	: wxDialog(parent, wxID_ANY, _("Settings"))
+	: wxDialog(
+		parent, wxID_ANY, _("Settings"), wxDefaultPosition,
+		/* An explicit size rather than SetSizerAndFit(): the four cards
+		 * are taller than a 1080p screen, and a fitted dialog maps with
+		 * its Save/Cancel row below the bottom edge -- GTK sizes a
+		 * scrolled window to its content's virtual height whatever its
+		 * minimum says, so neither a later SetSize() nor a reduced
+		 * minimum holds the row back.  A fixed size is the pattern
+		 * content_properties_dialog.cc uses for the same problem.  The
+		 * numbers are the four cards' natural height (cards + intro +
+		 * button row) and the width the cards ask for; the height is
+		 * clamped to the display so the row is reachable even at 1080p,
+		 * and the scroller -- which scrolls nowhere on a taller screen
+		 * -- absorbs the difference. */
+		wxSize(FromDIP(760), std::min(FromDIP(1010), wxGetDisplaySize().GetHeight() - FromDIP(260)))
+		)
 	, _film(film)
 {
 	auto const p = slang_ui::palette();
@@ -96,7 +111,23 @@ SlangSimpleSettingsDialog::SlangSimpleSettingsDialog(wxWindow* parent, shared_pt
 	outer->Add(intro, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(MARGIN));
 
 	auto column = new wxBoxSizer(wxVERTICAL);
-	outer->Add(column, 1, wxEXPAND | wxALL, FromDIP(MARGIN));
+
+	/* The four cards are taller than some screens: fitted, this dialog is
+	 * ~1000 client pixels plus ~160 of frame chrome, so on a 1080p display
+	 * CentreOnParent() puts the Save/Cancel row BELOW the bottom edge and
+	 * the only way to reach it is to drag the window up by its title bar.
+	 * The cards therefore live in a vertically-scrolling window (the
+	 * pattern content_properties_dialog.cc uses for the same problem) and
+	 * the dialog's height is clamped to the display: the buttons stay put
+	 * at the bottom, the cards scroll, and on a taller screen no scrollbar
+	 * ever appears.  The intro stays outside the scroller -- it is one
+	 * line, and a scrolled header reads as broken. */
+	auto scroller = new wxScrolledWindow(this);
+	scroller->EnableScrolling(false, true);
+	scroller->SetScrollRate(0, FromDIP(32));
+	scroller->SetSizer(column);
+	_cards_parent = scroller;
+	outer->Add(scroller, 1, wxEXPAND | wxALL, FromDIP(MARGIN));
 
 	build_identity(column);
 	column->AddSpacer(FromDIP(CARD_GAP));
@@ -105,6 +136,15 @@ SlangSimpleSettingsDialog::SlangSimpleSettingsDialog(wxWindow* parent, shared_pt
 	build_picture(column);
 	column->AddSpacer(FromDIP(CARD_GAP));
 	build_gpu(column);
+
+	/* The scroller's minimum must NOT be the cards' full height: the
+	 * dialog's height is fixed (see the constructor), and a minimum taller
+	 * than the screen would make the outer sizer's minimum exceed the
+	 * dialog and squeeze the button row.  FitInside() sets the scroller's
+	 * virtual height to the cards' real height, and THAT is what makes it
+	 * scroll; the minimum is only the width the cards ask for. */
+	scroller->SetMinSize(wxSize(FromDIP(DIALOG_WIDTH), -1));
+	scroller->FitInside();
 
 	/* wxStdDialogButtonSizer rather than two hand-placed buttons: it puts OK and
 	 * Cancel in the platform's own order, and binds Escape to Cancel. */
@@ -132,8 +172,12 @@ SlangSimpleSettingsDialog::SlangSimpleSettingsDialog(wxWindow* parent, shared_pt
 		EndModal(wxID_OK);
 	});
 
-	SetSizerAndFit(outer);
-	SetMinSize(GetSize());
+	/* SetSizer, deliberately NOT SetSizerAndFit: the dialog's size is fixed
+	 * in the constructor (see the comment there) and fitting it to the
+	 * content is exactly what pushed the button row off short screens.
+	 * No SetMinSize either -- the scroller keeps every card reachable at
+	 * any height the user drags the dialog to. */
+	SetSizer(outer);
 	CentreOnParent();
 
 	setup_sensitivity();
@@ -143,7 +187,7 @@ SlangSimpleSettingsDialog::SlangSimpleSettingsDialog(wxWindow* parent, shared_pt
 SlangCard*
 SlangSimpleSettingsDialog::add_card(wxSizer* sizer, wxString title, wxString subtitle)
 {
-	auto card = new SlangCard(this, title, subtitle);
+	auto card = new SlangCard(_cards_parent, title, subtitle);
 	card->SetMinSize(wxSize(FromDIP(DIALOG_WIDTH), -1));
 	sizer->Add(card, 0, wxEXPAND);
 	return card;

@@ -117,6 +117,11 @@ private:
 	std::shared_ptr<Film> _film;
 	bool _film_changed = false;
 
+	/** Parent the cards are created under: the dialog itself, or the
+	 *  scroller that keeps a short screen's Save/Cancel row reachable.
+	 *  Set before any build_*() runs. */
+	wxWindow* _cards_parent = nullptr;
+
 	wxTextCtrl* _studio = nullptr;
 	wxTextCtrl* _facility = nullptr;
 	wxTextCtrl* _issuer = nullptr;
