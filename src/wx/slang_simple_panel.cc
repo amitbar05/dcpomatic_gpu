@@ -229,33 +229,6 @@ allow_text_editing_shortcuts(wxTextCtrl* text)
 }
 
 
-/** The same guard for every text box inside a CONTAINER.
- *
- *  Used for the credits row, whose four boxes (the timecode's hours/minutes/
- *  seconds/frames) are Timecode's privates and cannot be bound one by one.
- *  wxEVT_CHAR_HOOK bubbles up from the focused control, so a single binding on
- *  the container covers them all, and the edit is dispatched to whichever box
- *  actually has focus.
- *
- *  The hazard is the Title box's, with one chord worse: Ctrl+V is *Paste
- *  settings*, which does not merely open a dialog -- it silently overwrites the
- *  open film's settings from the clipboard.  A credits timecode is typable for
- *  every feature with a length, so the exposure is not a corner case.
- */
-static void
-allow_text_editing_shortcuts(wxWindow* container)
-{
-	container->Bind(wxEVT_CHAR_HOOK, [](wxKeyEvent& ev) {
-		auto text = dynamic_cast<wxTextCtrl*>(wxWindow::FindFocus());
-		if (!text) {
-			ev.Skip();
-			return;
-		}
-		text_editing_shortcut(ev, text);
-	});
-}
-
-
 /** Recursively copy a project directory.
  *
  *  Hand-rolled rather than boost::filesystem::copy(..., copy_options::recursive)
@@ -528,52 +501,17 @@ SlangSimplePanel::build_video_card(wxWindow* parent, wxSizer* sizer)
 
 	_video_card->body()->Add(type_row, 0, wxEXPAND | wxTOP, FromDIP(10));
 
-	/* End credits.  A feature CPL that carries no FFEC and no FFMC marker is
-	 * two SMPTE Bv2.1 errors, and this screen had no way to set them at all --
-	 * so every feature made here failed verification, which is exactly what
-	 * happened to a real export.  The full interface has a Markers dialog; this
-	 * is the one question a feature actually has to answer, asked here.
-	 *
-	 * Only shown for a feature: no other content kind is required to carry
-	 * them, and offering the control everywhere would invite marking credits on
-	 * a trailer. */
-	_credits_row = new wxPanel(_video_card, wxID_ANY);
-	_credits_row->SetBackgroundColour(p.card);
-	auto credits = new wxBoxSizer(wxVERTICAL);
-
-	auto credits_line = new wxBoxSizer(wxHORIZONTAL);
-	_credits_set = new CheckBox(_credits_row, _("End credits start at"));
-	_credits_set->SetForegroundColour(p.muted);
-	_credits_set->SetFont(slang_ui::font(_credits_row, -1));
-	_credits_set->bind(&SlangSimplePanel::credits_changed, this);
-	credits_line->Add(_credits_set, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(8));
-
-	/* set_button false: the "set from the current position" button belongs to
-	 * the full interface's viewer, which this screen does not have. */
-	_credits_at = new Timecode<DCPTime>(_credits_row, false);
-	_credits_at->Changed.connect(boost::bind(&SlangSimplePanel::credits_changed, this));
-	credits_line->Add(_credits_at, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(8));
-
-	/* Four typable boxes, and the hidden menu bar's accelerators reach every
-	 * one of them: Ctrl+A opened the file chooser and Ctrl+V pasted clipboard
-	 * settings into the film.  Same guard the Title box has, bound on the row
-	 * because the timecode's boxes are its own privates. */
-	allow_text_editing_shortcuts(_credits_row);
-
-	_credits_end = new SlangFlatButton(_credits_row, _("At end of film"), SlangFlatButton::Kind::GHOST);
-	_credits_end->on_click([this]() { credits_at_end(); });
-	credits_line->Add(_credits_end, 0, wxALIGN_CENTRE_VERTICAL);
-
-	credits->Add(credits_line, 0, wxEXPAND);
-
-	_credits_hint = new wxStaticText(_credits_row, wxID_ANY, wxString{});
-	_credits_hint->SetFont(slang_ui::font(_credits_row, -2));
-	_credits_hint->SetForegroundColour(p.muted);
-	credits->Add(_credits_hint, 0, wxEXPAND | wxTOP, FromDIP(4));
-
-	_credits_row->SetSizer(credits);
-	_video_card->body()->Add(_credits_row, 0, wxEXPAND | wxTOP, FromDIP(10));
-	_credits_row->Hide();
+	/* End credits are NOT asked here.  A feature CPL that carries no FFEC and
+	 * no FFMC marker is two SMPTE Bv2.1 errors, and this screen once had the
+	 * one question a feature has to answer about them (a row with a box, a
+	 * timecode and an "At end of film" button).  It is gone on the owner's
+	 * instruction: this screen is meant to be simple, and the answer is the
+	 * same almost every time -- the credits end with the film.  So the
+	 * default is now ASSUMED and written for you (update_credits): both
+	 * markers at the film's last frame, clamped if the film later gets
+	 * shorter.  Anyone who needs them anywhere else has Advanced, whose
+	 * Markers dialog this does not fight -- it only ever fills in a marker
+	 * that is not there. */
 }
 
 
@@ -601,136 +539,54 @@ SlangSimplePanel::last_frame_time() const
 
 
 void
-SlangSimplePanel::credits_at_end()
-{
-	if (!_film || !_credits_at || !_credits_set) {
-		return;
-	}
-	/* No length means no frame to point at.  The row is shown for a feature
-	 * chosen before any video has been added, and without this a press here
-	 * wrote FFEC/FFMC at time 0 -- a marker BEFORE the first frame, which is
-	 * the same verification failure the row exists to prevent. */
-	if (_film->length().get() <= 0) {
-		update_credits();
-		return;
-	}
-	_credits_at->set(last_frame_time(), _film->video_frame_rate());
-	/* Filling in the time is only half an answer -- the markers are not written
-	 * unless the box is ticked, and a user who pressed this button plainly
-	 * wants them.  Tick it for them rather than leaving a filled-in time that
-	 * does nothing. */
-	checked_set(_credits_set, true);
-	credits_changed();
-}
-
-
-void
-SlangSimplePanel::credits_changed()
-{
-	if (!_film || !_credits_set || !_credits_at) {
-		return;
-	}
-
-	if (!_credits_set->GetValue()) {
-		_film->unset_marker(dcp::Marker::FFEC);
-		_film->unset_marker(dcp::Marker::FFMC);
-	} else if (_film->length().get() <= 0) {
-		/* Checked with no film length: there is no frame to point at, so put
-		 * the box back rather than write a marker at time 0. */
-		checked_set(_credits_set, false);
-	} else {
-		auto const vfr = _film->video_frame_rate();
-		auto time = _credits_at->get(vfr);
-		/* Clamp exactly as the full interface's Markers dialog does: a marker
-		 * at or past the end is not a position in this film. */
-		auto const last = last_frame_time();
-		if (time > last) {
-			time = last;
-			_credits_at->set(time, vfr);
-		}
-		/* BOTH markers, from the one answer.  FFEC is the first frame of the
-		 * end credits and FFMC the first frame of the MOVING (scrolling) part;
-		 * they are separable, and the full interface's Markers dialog does
-		 * separate them, but a simplified screen asking two nearly identical
-		 * questions would get two nearly identical answers.  Setting them
-		 * together is the common real-world case and satisfies Bv2.1; anyone
-		 * who needs them apart has Advanced. */
-		_film->set_marker(dcp::Marker::FFEC, time);
-		_film->set_marker(dcp::Marker::FFMC, time);
-	}
-
-	update_credits();
-	/* Same reason as content_type_changed(): no Save button, and no
-	 * ContentChange will come along to carry this into save(). */
-	save();
-}
-
-
-void
 SlangSimplePanel::update_credits()
 {
-	if (!_credits_row) {
+	if (!_film || !needs_credit_markers()) {
 		return;
 	}
 
-	auto const show = needs_credit_markers();
-	if (_credits_row->IsShown() != show) {
-		_credits_row->Show(show);
-		if (_scroller) {
-			_scroller->Layout();
-			_scroller->FitInside();
+	/* A feature is the one content kind SMPTE Bv2.1 requires end-credit
+	 * markers on, and the simplified interface does not ask about them: it
+	 * assumes the common case -- the credits end with the film -- and writes
+	 * both markers at the last frame.  FFEC is the first frame of the end
+	 * credits and FFMC the first frame of the MOVING (scrolling) part; they
+	 * are separable, and the full interface's Markers dialog does separate
+	 * them, but a simplified screen asking two nearly identical questions
+	 * would get two nearly identical answers.  Filling in only what is not
+	 * already there means a marker set in Advanced survives. */
+	if (_film->length().get() <= 0) {
+		/* No length means no frame to point at, and a marker at time 0 is
+		 * before the first frame -- the same verification failure the old
+		 * row existed to prevent.  update_credits() runs again when content
+		 * arrives, and the Create DCP guard reports it until then. */
+		return;
+	}
+
+	auto const last = last_frame_time();
+	bool changed = false;
+	for (auto const& marker: {dcp::Marker::FFEC, dcp::Marker::FFMC}) {
+		auto const existing = _film->marker(marker);
+		if (!existing) {
+			_film->set_marker(marker, last);
+			changed = true;
+		} else if (*existing > last) {
+			/* The film got shorter (a replace, a trim, the video removed
+			 * and re-added) and the marker now points past its last
+			 * frame: not a position in this film, and an invalid
+			 * FFEC/FFMC is exactly what Bv2.1 verification rejects.  The
+			 * full interface's Markers dialog clamps on EDIT; this is the
+			 * same clamp applied when the LENGTH moves instead, and it is
+			 * the only place that can notice. */
+			_film->set_marker(marker, last);
+			changed = true;
 		}
 	}
-	if (!show || !_film) {
-		return;
-	}
 
-	auto const vfr = _film->video_frame_rate();
-	auto const ffec = _film->marker(dcp::Marker::FFEC);
-	auto const last = last_frame_time();
-
-	/* The film got shorter (a replace, a trim, the video removed and re-added)
-	 * and the marker now points past its last frame: not a position in this
-	 * film, and an invalid FFEC/FFMC is exactly what Bv2.1 verification
-	 * rejects.  The full interface's Markers dialog clamps on EDIT; this is the
-	 * same clamp applied when the LENGTH moves instead, and it is the only
-	 * place that can notice.  Guarded on a real length so an empty film (whose
-	 * marker can only be stale) is left for the has_length branch below. */
-	if (ffec && _film->length().get() > 0 && *ffec > last) {
-		_film->set_marker(dcp::Marker::FFEC, last);
-		_film->set_marker(dcp::Marker::FFMC, last);
+	if (changed) {
+		/* Same reason as content_type_changed(): no Save button, and no
+		 * ContentChange will come along to carry this into save(). */
 		save();
-		update_credits();          /* re-read the clamped value */
-		return;
 	}
-
-	checked_set(_credits_set, static_cast<bool>(ffec));
-	if (ffec) {
-		_credits_at->set(*ffec, vfr);
-	} else {
-		/* Show where "At end of film" would put it, without claiming it is
-		 * set: a hint is greyed out and is not read back by get() unless the
-		 * field is empty, which is exactly the "unset" state. */
-		_credits_at->set_hint(last_frame_time(), vfr);
-	}
-
-	auto const enabled = _sensitive && static_cast<bool>(_film);
-	/* The markers are frame positions, so the row needs a film LENGTH before it
-	 * can mean anything -- see credits_at_end(). */
-	auto const has_length = _film && _film->length().get() > 0;
-	_credits_set->Enable(enabled && has_length);
-	_credits_at->Enable(enabled && has_length && _credits_set->GetValue());
-	_credits_end->Enable(enabled && has_length);
-
-	_credits_hint->SetLabel(
-		!has_length
-		? _("Add a video first: the end-credit markers point at a frame in this film.")
-		: ffec
-		? _("Both end-credit markers (FFEC and FFMC) will be written here.")
-		: _("A feature DCP is required to carry end-credit markers; without them it will "
-		    "fail verification. If there are no separate end credits, press \"At end of film\".")
-		);
-	_credits_hint->Wrap(_credits_row->GetSize().GetWidth() > 0 ? _credits_row->GetSize().GetWidth() : FromDIP(600));
 }
 
 
@@ -780,6 +636,17 @@ SlangSimplePanel::build_subtitle_card(wxWindow* parent, wxSizer* sizer)
 		);
 	sizer->Add(_subtitle_card, 0, wxEXPAND);
 
+	/* Subtitles are optional, so the component is MINIMISED until they are
+	 * wanted: one box, and nothing else.  The drop area and the file list
+	 * appear when it is ticked -- and it ticks itself when there is subtitle
+	 * content, so a re-opened project that has subtitles shows them without
+	 * the user having to find this. */
+	_subtitles_set = new CheckBox(_subtitle_card, _("This DCP has subtitles"));
+	_subtitles_set->SetForegroundColour(p.muted);
+	_subtitles_set->SetFont(slang_ui::font(_subtitle_card, -1));
+	_subtitles_set->bind(&SlangSimplePanel::subtitles_set_changed, this);
+	_subtitle_card->body()->Add(_subtitles_set, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+
 	_subtitle_drop = new SlangDropArea(
 		_subtitle_card,
 		_("Drop subtitle files here"),
@@ -787,6 +654,7 @@ SlangSimplePanel::build_subtitle_card(wxWindow* parent, wxSizer* sizer)
 		[this](vector<boost::filesystem::path> paths) { subtitles_dropped(paths); }
 		);
 	_subtitle_card->body()->Add(_subtitle_drop, 0, wxEXPAND);
+	_subtitle_drop->Hide();
 
 	_subtitle_list = new wxPanel(_subtitle_card, wxID_ANY);
 	_subtitle_list->SetBackgroundColour(p.card);
@@ -794,6 +662,25 @@ SlangSimplePanel::build_subtitle_card(wxWindow* parent, wxSizer* sizer)
 	_subtitle_list->SetSizer(_subtitle_list_sizer);
 	_subtitle_card->body()->Add(_subtitle_list, 0, wxEXPAND | wxTOP, FromDIP(8));
 	_subtitle_list->Hide();
+}
+
+
+void
+SlangSimplePanel::subtitles_set_changed()
+{
+	if (!_subtitles_set || !_subtitle_drop) {
+		return;
+	}
+
+	auto const on = _subtitles_set->GetValue();
+	_subtitle_drop->Show(on);
+	if (_subtitle_list && _subtitle_list_sizer && _subtitle_list_sizer->GetItemCount() > 0) {
+		/* Only reveal a list that has something in it: an empty one would be
+		 * a grey box under the drop area saying nothing. */
+		_subtitle_list->Show(on);
+	}
+	_subtitle_card->Layout();
+	content_layout_changed();
 }
 
 
@@ -1790,6 +1677,13 @@ SlangSimplePanel::add_paths(vector<boost::filesystem::path> paths, bool as_subti
 		for (auto piece: content) {
 			_pending_subtitles.push_back(piece);
 		}
+		/* Dropping subtitle files anywhere on this screen is an unambiguous
+		 * answer to the Subtitles card's question, so tick it and reveal the
+		 * component rather than adding files to a card that looks closed. */
+		if (_subtitles_set && !_subtitles_set->GetValue()) {
+			checked_set(_subtitles_set, true);
+			subtitles_set_changed();
+		}
 	}
 
 	/* Name the film after the first video that goes into it, so the DCP is not
@@ -2490,14 +2384,18 @@ SlangSimplePanel::create_dcp()
 	 * question can still be answered cheaply; after the export it costs another
 	 * transcode. */
 	if (needs_credit_markers() && !_film->marker(dcp::Marker::FFEC)) {
+		/* Now a safety net rather than the normal path: the markers are
+		 * written for you the moment the film has a length.  The one way to
+		 * get here is a feature with no content yet, which has no frame to
+		 * point a marker at. */
 		auto const proceed = confirm_dialog(
 			this,
-			_("This DCP is a feature, but you have not said where its end credits start.\n\n"
+			_("This DCP is a feature, but it has no video yet, so there is no frame to "
+			  "put its end-credit markers on.\\n\\n"
 			  "A feature DCP is required to carry end-credit markers (FFEC and FFMC); "
 			  "without them it will be reported as non-compliant by DCP verification tools "
-			  "and may be rejected by a cinema or QC house.\n\n"
-			  "If the film has no separate end credits, press \"At end of film\" next to "
-			  "\"End credits start at\" before making the DCP.\n\n"
+			  "and may be rejected by a cinema or QC house.  They are written for you at "
+			  "the end of the film as soon as a video is added.\\n\\n"
 			  "Make the DCP anyway?")
 			);
 		if (!proceed) {
@@ -2653,11 +2551,25 @@ SlangSimplePanel::update_subtitle_card()
 
 	_subtitle_card->set_done(!subtitles.empty());
 
+	/* The box reflects reality: ticked when there are subtitles (a re-opened
+	 * project, files just dropped), and left alone otherwise -- never
+	 * un-ticked behind the user's back, so someone half-way through choosing
+	 * files does not have the drop area vanish. */
+	if (_subtitles_set && !subtitles.empty()) {
+		checked_set(_subtitles_set, true);
+	}
+	if (_subtitles_set && _subtitle_drop) {
+		auto const on = _subtitles_set->GetValue();
+		if (_subtitle_drop->IsShown() != on) {
+			_subtitle_drop->Show(on);
+		}
+	}
+
 	/* Drop the borrowed pointers BEFORE Clear(true) destroys what they point
 	 * at, so nothing can reach a freed button in between. */
 	_subtitle_row_buttons.clear();
 	_subtitle_list_sizer->Clear(true);
-	if (subtitles.empty()) {
+	if (subtitles.empty() || !_subtitles_set || !_subtitles_set->GetValue()) {
 		_subtitle_list->Hide();
 		_subtitle_card->Layout();
 		return;

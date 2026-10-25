@@ -120,6 +120,9 @@ private:
 
 	void video_dropped(std::vector<boost::filesystem::path> paths);
 	void subtitles_dropped(std::vector<boost::filesystem::path> paths);
+	/** Reveal or hide the Subtitles card's drop area and file list with the
+	 *  "this DCP has subtitles" box. */
+	void subtitles_set_changed();
 	void choose_video();
 	/** Swap the film's picture (and any bare sound) for a different file --
 	 *  which is what a button labelled "Replace" has to do.  Nothing is removed
@@ -127,20 +130,17 @@ private:
 	void replace_video();
 	void choose_subtitles();
 	void content_type_changed();
-	/** Apply the end-credits row to the film's FFEC/FFMC markers. */
-	void credits_changed();
-	/** Put the credits timecode at the film's last frame -- the answer for a
-	 *  feature that simply has no separate end-credit sequence. */
-	void credits_at_end();
 	/** @return the film's last frame as a DCPTime, or DCPTime() if there is no
 	 *  film or no length yet. */
 	dcpomatic::DCPTime last_frame_time() const;
 	/** @return true if the film's content kind is one SMPTE Bv2.1 requires
-	 *  end-credit markers on -- i.e. a feature.  This is the whole reason the
-	 *  credits row exists: dcpverify reports a feature CPL with no FFEC and no
-	 *  FFMC as two Bv2.1 errors, and the simplified interface had no way at all
-	 *  to set them (the full interface's Markers dialog is not reachable from
-	 *  here), so every feature it made failed verification. */
+	 *  end-credit markers on -- i.e. a feature.  dcpverify reports a feature
+	 *  CPL with no FFEC and no FFMC as two Bv2.1 errors, and the simplified
+	 *  interface had no way at all to set them (the full interface's Markers
+	 *  dialog is not reachable from here), so every feature it made failed
+	 *  verification.  The question is no longer asked -- the default is
+	 *  assumed and written -- but this is still what decides whether the
+	 *  default applies. */
 	bool needs_credit_markers() const;
 	/** Pick the language of the soundtrack, or clear it again.  Optional: the
 	 *  DCP name carries XX for "not specified", which is a legitimate answer
@@ -240,6 +240,11 @@ private:
 	void update_subtitle_card();
 	void update_output_card();
 	void update_content_type();
+	/** Write the end-credit markers a feature CPL is required to carry (SMPTE
+	 *  Bv2.1), at the film's last frame -- the "credits end with the movie"
+	 *  default this screen assumes rather than asking about.  Fills in only
+	 *  what is missing, so a marker set in Advanced survives, and clamps one
+	 *  that the film has since got shorter than. */
 	void update_credits();
 	void update_audio_language();
 	void update_action_row();
@@ -285,19 +290,22 @@ private:
 	 *  FTR/SHR/CLP part of its name and the CPL's ContentKind. */
 	Choice* _content_type = nullptr;
 
-	/* Where the end credits start.  Shown only for a feature, which is the one
-	 * content kind SMPTE Bv2.1 requires FFEC/FFMC markers on.  The state lives
-	 * entirely in the film's markers -- there is deliberately no separate
-	 * "no credits" flag to keep in step with them, because a second source of
-	 * truth would go stale the moment the film's length changed. */
-	wxPanel* _credits_row = nullptr;
-	CheckBox* _credits_set = nullptr;
-	Timecode<dcpomatic::DCPTime>* _credits_at = nullptr;
-	SlangFlatButton* _credits_end = nullptr;
-	wxStaticText* _credits_hint = nullptr;
-
+	/* There are deliberately no end-credit widgets: the markers a feature CPL
+	 * must carry (SMPTE Bv2.1's FFEC/FFMC) are written by update_credits() at
+	 * the film's last frame, which is the answer this screen assumes rather
+	 * than asking.  The state lives entirely in the film's markers -- there is
+	 * no separate "no credits" flag to keep in step with them, because a
+	 * second source of truth would go stale the moment the film's length
+	 * changed. */
 	SlangCard* _subtitle_card = nullptr;
 	SlangDropArea* _subtitle_drop = nullptr;
+	/** The "this DCP has subtitles" box.  Subtitles are optional, so the whole
+	 *  component -- the drop area and the file list -- stays out of the way
+	 *  until this is ticked.  It ticks itself when subtitle content is there
+	 *  (a re-opened project, a file dropped anywhere on this screen) and never
+	 *  un-ticks itself, so a user mid-way through choosing files is not
+	 *  interrupted. */
+	CheckBox* _subtitles_set = nullptr;
 	wxPanel* _subtitle_list = nullptr;
 	wxSizer* _subtitle_list_sizer = nullptr;
 	/** Every per-file button of the CURRENT list -- "set language" AND "remove"
