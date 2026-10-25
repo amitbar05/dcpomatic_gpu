@@ -524,7 +524,18 @@ maybe_show_splash()
 
 	try {
 		wxBitmap bitmap;
-		if (bitmap.LoadFile(bitmap_path("splash.png"), wxBITMAP_TYPE_PNG)) {
+		/* LoadFile() on a missing (or unreadable) image does not throw --
+		 * it reports through wxLogError, which in a GUI application is a
+		 * MODAL error dialogue.  The catch below was written for exactly
+		 * this case ("Maybe we couldn't find the splash image; never
+		 * mind") but never fires for it, so a tree without the staged
+		 * resources stopped every tool here on a splash the user never
+		 * asked for.  Check for the file first: a missing splash is
+		 * skipped quietly, while a present-but-corrupt one is a packaging
+		 * error and still worth surfacing. */
+		auto const splash_path = bitmap_path("splash.png");
+		if (dcp::filesystem::exists(boost::filesystem::path(wx_to_std(splash_path))) &&
+		    bitmap.LoadFile(splash_path, wxBITMAP_TYPE_PNG)) {
 			{
 				/* This wxMemoryDC must be destroyed before bitmap can be used elsewhere */
 				wxMemoryDC dc(bitmap);

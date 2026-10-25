@@ -216,7 +216,7 @@ SlangAudioPipelineView::refresh_state()
 			 * person who does not is no longer confronted by it. */
 			if (mono_leg_fed) {
 				_processor_lines.push_back(_("Your mono sound becomes the centre"));
-				_processor_lines.push_back(_("Left and right get it 6 dB quieter"));
+				_processor_lines.push_back(_("Left and right get it 3 dB quieter"));
 			}
 			if (stereo_legs_fed) {
 				_processor_lines.push_back(_("What left and right share becomes the centre"));
@@ -242,8 +242,8 @@ SlangAudioPipelineView::refresh_state()
 			if (mono_leg_fed) {
 				_processor_tooltip += char_to_wx("\n\n");
 				_processor_tooltip += _(
-					"Mono:  C = M,  L = R = M / 2\n"
-					"The centre carries the whole signal and stays 6 dB above the sides, "
+					"Mono:  C = M,  L = R = 0.707 x M\n"
+					"The centre carries the whole signal and stays 3 dB above the sides, "
 					"so dialogue is anchored to the centre speaker."
 					);
 			}

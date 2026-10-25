@@ -56,12 +56,25 @@
  *  seat three times and combs.  The centre is kept dominant so dialogue stays
  *  anchored, which is the part that must not be given up.
  *
+ *  MONO_SIDE_GAIN is the -3 dB PANNING LAW (1/sqrt(2)), set on the owner's
+ *  instruction of 2026-10-25 after the two pan laws were checked against each
+ *  other: a signal carried by two speakers at -3 dB each reads the same
+ *  loudness as the same signal in ONE speaker under the incoherent (power)
+ *  summing a real room does, which is the case that matters for a cinema
+ *  seat; -6 dB each (0.5) is the law for PERFECT acoustics, where the two
+ *  speakers' pressures add coherently, and it leaves the sides 3 dB short of
+ *  the phantom the -3 dB spread builds.  The centre remains dominant either
+ *  way -- 3 dB above the sides now, 6 dB before.  The cost, pinned by the
+ *  encoder's test_loudness: a mono delivery reads +3.01 dB Leq(m) against the
+ *  same content as stereo (was +1.76 dB).
+ *
  *  Why a third input leg rather than a signal test: with the mono source fed to
  *  both L/R legs the matrix above yields L' = -R' identically, so NO linear
- *  matrix on (L, R) can produce L' = R' = M/2 for mono while still extracting a
- *  real stereo pair (a + b would have to be both 0 and 1/2).  The extra leg
- *  carries the missing information, keeps the processor linear and
- *  time-invariant, and leaves the stereo path bit-identical.
+ *  matrix on (L, R) can produce L' = R' = MONO_SIDE_GAIN * M for mono while
+ *  still extracting a real stereo pair (a + b would have to be both 0 and
+ *  1/sqrt(2)).  The extra leg carries the missing information, keeps the
+ *  processor linear and time-invariant, and leaves the stereo path
+ *  bit-identical.
  *
  *  Mirrors encoder/src/dcp/audio_mix.py (the GPU export's Python reference).
  */
@@ -79,8 +92,9 @@ public:
 	static constexpr int MONO_INPUT = 2;
 
 	/** Level the mono signal reaches L and R at, relative to the centre:
-	 *  -6 dB.  The centre stays at unity. */
-	static constexpr float MONO_SIDE_GAIN = 0.5f;
+	 *  -3 dB, the panning law (see the class comment for why not -6).
+	 *  The centre stays at unity. */
+	static constexpr float MONO_SIDE_GAIN = 0.70710678f;
 
 protected:
 	std::shared_ptr<AudioBuffers> do_run(std::shared_ptr<const AudioBuffers>, int channels) override;
