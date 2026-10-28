@@ -239,18 +239,34 @@ J2KEncoder::end()
 {
 	boost::mutex::scoped_lock lock(_queue_mutex);
 
-	LOG_GENERAL(N_("Clearing queue of {}"), _queue.size());
+	LOG_GENERAL(N_("Clearing queue of {} ({} in flight)"), _queue.size(), _frames_in_flight);
 
-	/* Keep waking workers until the queue is empty */
-	while (!_queue.empty()) {
+	/* Keep waking workers until the queue is empty AND no thread is still
+	 * holding a frame.  The second half is the fix for the export-tail
+	 * failure: the queue drains the instant the last frames are popped, and
+	 * terminate_threads() below then interrupts threads that are mid-encode.
+	 * An interrupted Slang socket wait is indistinguishable from a dead
+	 * socket, so those frames were requeued and the mop-up CPU-encoded them,
+	 * failing an export whose frames the GPU server had all encoded.
+	 *
+	 * Bounded so a genuinely stuck worker still fails loudly rather than
+	 * hanging the export: the wait is milliseconds in the normal case (a
+	 * frame encode is ~0.1-0.3s), and the ceiling matches the socket
+	 * layer's own SOCKET_DEADLINE_S, after which a wedged request gives up
+	 * on its own and the frame is requeued. */
+	auto const idle_deadline = boost::posix_time::microsec_clock::universal_time() +
+		boost::posix_time::seconds(180);
+	while (!_queue.empty() || _frames_in_flight > 0) {
 		rethrow();
-#ifdef DCPOMATIC_SLANG
 		/* Timed for the same reason as in encode(): all-threads-dead must
 		   surface the stored exception, not deadlock. */
-		_full_condition.timed_wait(lock, boost::posix_time::milliseconds(500));
-#else
-		_full_condition.wait(lock);
-#endif
+		if (!_full_condition.timed_wait(lock, boost::posix_time::milliseconds(500))) {
+			if (_queue.empty() && _frames_in_flight > 0 &&
+			    boost::posix_time::microsec_clock::universal_time() >= idle_deadline) {
+				LOG_ERROR(N_("Encoder threads still hold {} frame(s) after 180s; terminating them, which will fail the export"), _frames_in_flight);
+				break;
+			}
+		}
 	}
 	lock.unlock();
 
@@ -600,6 +616,11 @@ J2KEncoder::pop()
 	auto vf = _queue.front();
 	_queue.pop_front();
 
+	/* The frame is now held by this thread, outside the queue.  Count it so
+	 * end() can tell "the queue is empty" from "the encoder is idle"; see
+	 * _frames_in_flight. */
+	++_frames_in_flight;
+
 	_full_condition.notify_all();
 	return vf;
 }
@@ -629,6 +650,15 @@ J2KEncoder::retry(DCPVideo video)
 	{
 		boost::mutex::scoped_lock lock(_queue_mutex);
 		_queue.push_front(video);
+		/* This thread is done with the frame (it is back on the queue), so
+		 * it no longer counts as in flight.  Decrement AFTER the push: a
+		 * waiter that wakes between the two sees a non-empty queue and
+		 * keeps waiting, which is the safe order. */
+		--_frames_in_flight;
+		if (_frames_in_flight <= 0) {
+			_frames_in_flight = 0;
+			_full_condition.notify_all();
+		}
 		_empty_condition.notify_all();
 	}
 }
@@ -637,6 +667,19 @@ J2KEncoder::retry(DCPVideo video)
 void
 J2KEncoder::write(shared_ptr<const dcp::Data> data, int index, Eyes eyes)
 {
+	{
+		/* The frame is encoded and about to be handed to the writer, so it
+		 * is no longer in flight.  Wake end() if the encoder is now idle.
+		 * Keep this block separate from the writer call: holding
+		 * _queue_mutex across _writer.write() would order the queue lock
+		 * inside the writer's. */
+		boost::mutex::scoped_lock lock(_queue_mutex);
+		--_frames_in_flight;
+		if (_frames_in_flight <= 0) {
+			_frames_in_flight = 0;
+			_full_condition.notify_all();
+		}
+	}
 	_writer.write(data, index, eyes);
 	frame_done(eyes);
 }

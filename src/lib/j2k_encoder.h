@@ -120,6 +120,17 @@ private:
 	boost::condition _empty_condition;
 	/** condition to manage thread wakeups when we have too much to do */
 	boost::condition _full_condition;
+	/** Frames popped off _queue by encoder threads but not yet written or
+	 *  requeued.  _queue.empty() does NOT mean the encoder is idle: a thread
+	 *  that has popped a frame holds it outside the queue for as long as its
+	 *  encode takes, and end() used to terminate the threads the moment the
+	 *  queue drained.  stop() interrupts those threads mid-request, the
+	 *  Slang client's socket wait reads the interruption as a transport
+	 *  failure, the frame is requeued, and end()'s mop-up then CPU-encodes
+	 *  it and fails the whole export -- for a DCP the GPU server had in fact
+	 *  encoded completely.  Guarded by _queue_mutex; wake _full_condition
+	 *  when it reaches 0 so end() can wait for it. */
+	int _frames_in_flight = 0;
 
 	Waker _waker;
 
