@@ -215,8 +215,9 @@ SlangAudioPipelineView::refresh_state()
 			 * one hover away, where the person who wants it will look and the
 			 * person who does not is no longer confronted by it. */
 			if (mono_leg_fed) {
-				_processor_lines.push_back(_("Your mono sound becomes the centre"));
-				_processor_lines.push_back(_("Left and right get it 3 dB quieter"));
+				_processor_lines.push_back(_("Your mono sound is spread over the three front speakers"));
+				_processor_lines.push_back(_("Centre at full level, each side 3 dB down"));
+				_processor_lines.push_back(_("that split is the panning law"));
 			}
 			if (stereo_legs_fed) {
 				_processor_lines.push_back(_("What left and right share becomes the centre"));
@@ -225,9 +226,9 @@ SlangAudioPipelineView::refresh_state()
 			if (mono_leg_fed && stereo_legs_fed) {
 				_processor_lines.push_back(_("Both apply: some content is mono, some stereo"));
 			} else if (mono_leg_fed) {
-				_processor_lines.push_back(_("Dialogue stays anchored to the centre speaker"));
+				_processor_lines.push_back(_("Nothing is added to the surrounds or the LFE"));
 			} else if (stereo_legs_fed) {
-				_processor_lines.push_back(_("Dialogue plays from the centre speaker alone"));
+				_processor_lines.push_back(_("The stereo image is unchanged"));
 			}
 
 			_processor_tooltip = _("Smart centre builds the centre channel a mono or stereo source does not have.");
@@ -243,8 +244,12 @@ SlangAudioPipelineView::refresh_state()
 				_processor_tooltip += char_to_wx("\n\n");
 				_processor_tooltip += _(
 					"Mono:  C = M,  L = R = 0.707 x M\n"
-					"The centre carries the whole signal and stays 3 dB above the sides, "
-					"so dialogue is anchored to the centre speaker."
+					"The centre carries the whole signal and each side sits 3 dB below it. "
+					"That 3 dB per side is the constant-power panning law: a signal carried "
+					"by two speakers at -3 dB each reads the same loudness as the same "
+					"signal in one speaker.  With the centre also at full level, the three "
+					"front speakers together read about +3 dB against mono in the centre "
+					"alone."
 					);
 			}
 			_processor_tooltip += char_to_wx("\n\n");

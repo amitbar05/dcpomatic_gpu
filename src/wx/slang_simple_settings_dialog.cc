@@ -471,10 +471,10 @@ SlangSimpleSettingsDialog::build_gpu(wxSizer* sizer)
 
 	_smart_center = new CheckBox(card, _("Give mono and stereo films a centre channel"));
 	_smart_center->SetToolTip(
-		_("Extract a centre from what the left and right channels have in common, and take it "
-		  "back out of them, so the dialogue comes from the centre speaker. A mono source is "
-		  "spread across the three speakers instead -- the Sound card's picture shows which "
-		  "matrix your film gets.")
+		_("Take a centre from what the left and right channels have in common and remove it "
+		  "from them, which leaves the stereo image unchanged. A mono source is spread "
+		  "across the three front speakers instead, with each side 3 dB below the centre -- "
+		  "the panning law. The Sound card's picture shows which matrix your film gets.")
 		);
 	card->body()->Add(_smart_center, 0, wxEXPAND | wxTOP, card->FromDIP(4));
 

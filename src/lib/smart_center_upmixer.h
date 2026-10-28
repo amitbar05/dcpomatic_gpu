@@ -68,6 +68,20 @@
  *  encoder's test_loudness: a mono delivery reads +3.01 dB Leq(m) against the
  *  same content as stereo (was +1.76 dB).
  *
+ *  The law is a statement about a PAIR, and that is where the -3 dB belongs:
+ *  "centre" in "panned to centre" is a POSITION between two speakers, not a
+ *  speaker, so there is no centre leg for the attenuation to sit on.  The
+ *  owner's 2026-10-28 suggestion to attenuate the middle instead was checked
+ *  in encoder/scratchpad/r30_pan_law_verify.py and comes out the other way:
+ *  C = 0.707 x M with L = R = M reads +3.98 dB against mono in the centre
+ *  alone, where the shipped matrix reads +3.01 dB, so moving the attenuation
+ *  to the centre makes the delivery louder, not level.  What the check DOES
+ *  show is the real cost of keeping the centre at unity: any spread on top of
+ *  a unity centre adds power, and the only matrix that preserves the mono
+ *  reference exactly is the three-way 1/sqrt(3) split (-4.81 dB on all three
+ *  legs), which the 2026-07-25 "centre stays dominant" instruction rules out.
+ *  The +3 dB is therefore a deliberate, measured trade, not an oversight.
+ *
  *  Why a third input leg rather than a signal test: with the mono source fed to
  *  both L/R legs the matrix above yields L' = -R' identically, so NO linear
  *  matrix on (L, R) can produce L' = R' = MONO_SIDE_GAIN * M for mono while
