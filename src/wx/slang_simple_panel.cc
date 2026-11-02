@@ -44,6 +44,7 @@
 #include "lib/film.h"
 #include "lib/film_util.h"
 #include "lib/job_manager.h"
+#include "lib/ratio.h"
 #include "lib/signal_manager.h"
 #include "lib/slang_audio_analyse_job.h"
 #include "lib/text_content.h"
@@ -501,6 +502,54 @@ SlangSimplePanel::build_video_card(wxWindow* parent, wxSizer* sizer)
 
 	_video_card->body()->Add(type_row, 0, wxEXPAND | wxTOP, FromDIP(10));
 
+	/* The screen shape the DCP plays in.  The film guesses it from the video
+	 * (flat unless the picture is very wide) and the guess is right almost
+	 * always, so the question does not earn a row on the first screen: it
+	 * sits behind this card's Advanced options, one click away without being
+	 * one more thing to read past.  Flat and Scope are the two containers a
+	 * DCI-compliant cinema is required to play, which is why the full
+	 * interface's other ratios are not offered here.  Segmented flat buttons
+	 * like the Sound card's Centre mix row -- two short words answer "which
+	 * one am I on" at a glance. */
+	auto advanced_toggle = new SlangFlatButton(_video_card, _("Advanced options"), SlangFlatButton::Kind::GHOST);
+	advanced_toggle->SetToolTip(
+		_("The screen shape your DCP plays in. Flat is the ordinary cinema shape "
+		  "and Scope the very wide one; this is chosen for you from the video, so "
+		  "there is usually nothing to do here.")
+		);
+	advanced_toggle->on_click([this]() { toggle_video_advanced(); });
+	_video_card->body()->Add(advanced_toggle, 0, wxTOP, FromDIP(10));
+
+	_video_advanced = new wxPanel(_video_card, wxID_ANY);
+	_video_advanced->SetBackgroundColour(p.card);
+
+	auto shape_row = new wxBoxSizer(wxHORIZONTAL);
+	auto shape_label = new wxStaticText(_video_advanced, wxID_ANY, _("Screen shape"));
+	shape_label->SetFont(slang_ui::font(_video_advanced, -1));
+	shape_label->SetForegroundColour(p.muted);
+	shape_row->Add(shape_label, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(8));
+
+	_screen_flat = new SlangFlatButton(_video_advanced, _("Flat"), SlangFlatButton::Kind::SECONDARY);
+	_screen_flat->SetToolTip(
+		_("The ordinary cinema screen shape, 1.85:1. In 2K a Flat DCP is "
+		  "1998x1080. This is what your video is matched to unless it is very wide.")
+		);
+	_screen_flat->on_click([this]() { set_screen_shape("185"); });
+	shape_row->Add(_screen_flat, 0, wxALIGN_CENTRE_VERTICAL);
+
+	_screen_scope = new SlangFlatButton(_video_advanced, _("Scope"), SlangFlatButton::Kind::SECONDARY);
+	_screen_scope->SetToolTip(
+		_("The very wide CinemaScope screen shape, 2.39:1. In 2K a Scope DCP is "
+		  "2048x858. The guess from the video already picks it for anything wider "
+		  "than 2.3; this is for making the choice against the grain.")
+		);
+	_screen_scope->on_click([this]() { set_screen_shape("239"); });
+	shape_row->Add(_screen_scope, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(8));
+
+	_video_advanced->SetSizer(shape_row);
+	_video_card->body()->Add(_video_advanced, 0, wxEXPAND | wxTOP, FromDIP(10));
+	_video_advanced->Hide();
+
 	/* End credits are NOT asked here.  A feature CPL that carries no FFEC and
 	 * no FFMC marker is two SMPTE Bv2.1 errors, and this screen once had the
 	 * one question a feature has to answer about them (a row with a box, a
@@ -621,6 +670,78 @@ SlangSimplePanel::update_content_type()
 
 	if (auto const index = DCPContentType::as_index(_film->dcp_content_type())) {
 		checked_set(_content_type, *index);
+	}
+}
+
+
+void
+SlangSimplePanel::toggle_video_advanced()
+{
+	if (!_video_advanced) {
+		return;
+	}
+
+	_advanced_shown = !_advanced_shown;
+	_video_advanced->Show(_advanced_shown);
+	_video_card->Layout();
+	/* Revealing the rows grows the column; the scroller must be re-fitted or
+	 * the row can sit below the fold with no way to reach it (the same
+	 * reason subtitles_set_changed() re-fits). */
+	if (_scroller) {
+		_scroller->Layout();
+		_scroller->FitInside();
+	}
+}
+
+
+void
+SlangSimplePanel::set_screen_shape(std::string container_id)
+{
+	if (!_film) {
+		return;
+	}
+
+	auto const container = Ratio::from_id(container_id);
+	if (_film->container().id() == container.id()) {
+		return;
+	}
+
+	/* Explicit, and the explicitness is load-bearing: the film re-guesses
+	 * its container from the video whenever the content changes
+	 * (Film::maybe_set_container_and_resolution), and only a user choice
+	 * stops it -- so a Scope set here survives the next Replace..., while a
+	 * bare set_container() would be re-guessed back to Flat. */
+	_film->set_container(container, true);
+	/* A film property on a screen with no Save button, and no ContentChange
+	 * will come along to carry it into save(): write it now, the same reason
+	 * as content_type_changed().  The raster (1998x1080 vs 2048x858) and the
+	 * picture's fit follow from the container, and the CONTAINER change
+	 * signal refreshes the card's encoding line. */
+	save();
+
+	update_screen_shape();
+}
+
+
+void
+SlangSimplePanel::update_screen_shape()
+{
+	if (!_screen_flat) {
+		return;
+	}
+
+	auto const container = _film ? _film->container().id() : std::string();
+	_screen_flat->set_kind(container == "185" ? SlangFlatButton::Kind::PRIMARY
+						  : SlangFlatButton::Kind::SECONDARY);
+	_screen_scope->set_kind(container == "239" ? SlangFlatButton::Kind::PRIMARY
+						   : SlangFlatButton::Kind::SECONDARY);
+	/* A film whose container is one of the full interface's other ratios
+	 * (1.66, full frame...) shows no PRIMARY member, exactly like a
+	 * hand-edited mix angle: the buttons say what they will WRITE, never
+	 * what merely happens to be set.  It edits the film, so it greys out
+	 * with the screen while an export owns it. */
+	for (auto button: { _screen_flat, _screen_scope }) {
+		button->Enable(_sensitive && static_cast<bool>(_film));
 	}
 }
 
@@ -1246,6 +1367,7 @@ SlangSimplePanel::set_general_sensitivity(bool sensitive)
 	/* These edit the film, so they follow the same rule as the controls below:
 	 * an export in flight owns the film's settings until it finishes. */
 	update_content_type();
+	update_screen_shape();
 	update_audio_language();
 	for (auto button: _subtitle_row_buttons) {
 		button->Enable(sensitive);
@@ -1347,6 +1469,10 @@ SlangSimplePanel::film_changed(ChangeType type, FilmProperty property)
 	case FilmProperty::RESOLUTION:
 	case FilmProperty::CONTAINER:
 		update_video_card();
+		/* The shape row reads the container, which also moves from outside
+		 * this screen: guessed again when the content changes, or set in
+		 * the full interface. */
+		update_screen_shape();
 		break;
 	case FilmProperty::VIDEO_FRAME_RATE:
 		update_video_card();
@@ -2513,6 +2639,7 @@ SlangSimplePanel::update_all()
 	update_title();
 	update_output_card();
 	update_content_type();
+	update_screen_shape();
 	update_credits();
 	update_audio_language();
 	update_mix_angle();

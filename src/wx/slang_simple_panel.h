@@ -130,6 +130,22 @@ private:
 	void replace_video();
 	void choose_subtitles();
 	void content_type_changed();
+	/** Reveal or hide the Video card's advanced rows (the screen-shape
+	 *  choice), refitting the scroller so the newly shown rows are not left
+	 *  below the fold. */
+	void toggle_video_advanced();
+	/** Write the DCP's screen shape -- the container its picture plays in,
+	 *  "185" (Flat, 1.85) or "239" (Scope, 2.39) -- as an explicit USER
+	 *  choice.  The film guesses the container from the video whenever its
+	 *  content changes (Film::maybe_set_container_and_resolution), and only
+	 *  an explicit choice stops that guess, so writing it any other way
+	 *  would let the next Replace... quietly flip a Scope back to Flat. */
+	void set_screen_shape(std::string container_id);
+	/** The single owner of the screen-shape row's state: reads the film's
+	 *  container, never a cached member, so a container guessed from new
+	 *  content or set in the full interface cannot leave the buttons
+	 *  asserting a shape the export will not make. */
+	void update_screen_shape();
 	/** @return the film's last frame as a DCPTime, or DCPTime() if there is no
 	 *  film or no length yet. */
 	dcpomatic::DCPTime last_frame_time() const;
@@ -257,7 +273,6 @@ private:
 	 *  that the film has since got shorter than. */
 	void update_credits();
 	void update_audio_language();
-	void update_mix_angle();
 	void update_action_row();
 	void update_all();
 
@@ -300,6 +315,22 @@ private:
 	/** What this DCP is -- feature, short, clip, trailer... -- which becomes the
 	 *  FTR/SHR/CLP part of its name and the CPL's ContentKind. */
 	Choice* _content_type = nullptr;
+	/** The Video card's advanced rows, revealed by the "Advanced options"
+	 *  button.  A wxPanel rather than loose widgets so one Show()/Hide()
+	 *  moves the whole group, and the button does not need a member: it only
+	 *  rearranges this screen, so unlike the row inside it there is nothing
+	 *  to grey out during an export. */
+	wxPanel* _video_advanced = nullptr;
+	bool _advanced_shown = false;
+	/** The screen shape the DCP plays in: Flat (1.85, 1998x1080) or Scope
+	 *  (2.39, 2048x858), as a segmented control of two flat buttons whose
+	 *  selected member is PRIMARY -- the same shape as the Sound card's
+	 *  Centre mix row.  The state lives in the film's container: there is
+	 *  deliberately no cached member to go stale, update_screen_shape()
+	 *  reads the film every time.  Unlike the mix angle this is a film
+	 *  property, so it is per-project and saved the moment it is chosen. */
+	SlangFlatButton* _screen_flat = nullptr;
+	SlangFlatButton* _screen_scope = nullptr;
 
 	/* There are deliberately no end-credit widgets: the markers a feature CPL
 	 * must carry (SMPTE Bv2.1's FFEC/FFMC) are written by update_credits() at
