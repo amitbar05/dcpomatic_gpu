@@ -631,6 +631,17 @@ SlangAudioAnalyseJob::mix_digest() const
 	key += fmt::format("|proc={}|ch={}|rate={}",
 			   proc ? proc->id() : string("none"),
 			   _film->audio_channels(), _film->audio_frame_rate());
+	/* The smart-centre ANGLE is config, not film state: the processor reads it
+	 * at run time, so nothing above changes when the user picks Off/Soft/Hard
+	 * in the Sound card -- but the mix this job measures (and so its peak and
+	 * the gain it bakes in) does.  Without this term the short-circuit above
+	 * would keep serving the gain measured at the old angle for ever, the
+	 * exact stale-cache failure the digest exists to prevent.  Folded in only
+	 * when the processor is actually attached, so films without it never
+	 * re-analyse over a knob they do not use. */
+	if (proc && proc->id() == "smart-center-upmixer") {
+		key += fmt::format("|mixangle={}", Config::instance()->slang().mix_angle_deg);
+	}
 	/* The gain POLICY, not just the mix: a stored gain is only still correct if
 	 * the rule that produced it is the rule in force now. Without this, changing
 	 * the target or the boost cap would be silently ignored on every project

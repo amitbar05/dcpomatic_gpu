@@ -27,6 +27,7 @@
 #include "lib/audio_mapping.h"
 #include "lib/audio_processor.h"
 #include "lib/audio_stream.h"
+#include "lib/config.h"
 #include "lib/content.h"
 #include "lib/film.h"
 #include "lib/slang_audio_analyse_job.h"
@@ -213,43 +214,89 @@ SlangAudioPipelineView::refresh_state()
 			 * answering a question its reader had not asked in a notation they
 			 * had no reason to know.  The maths has not been hidden -- it moved
 			 * one hover away, where the person who wants it will look and the
-			 * person who does not is no longer confronted by it. */
-			if (mono_leg_fed) {
-				_processor_lines.push_back(_("Your mono sound is spread over the three front speakers"));
-				_processor_lines.push_back(_("Centre at full level, each side 3 dB down"));
-				_processor_lines.push_back(_("that split is the panning law"));
-			}
-			if (stereo_legs_fed) {
-				_processor_lines.push_back(_("What left and right share becomes the centre"));
-				_processor_lines.push_back(_("and is then taken back out of left and right"));
-			}
-			if (mono_leg_fed && stereo_legs_fed) {
-				_processor_lines.push_back(_("Both apply: some content is mono, some stereo"));
-			} else if (mono_leg_fed) {
-				_processor_lines.push_back(_("Nothing is added to the surrounds or the LFE"));
-			} else if (stereo_legs_fed) {
-				_processor_lines.push_back(_("The stereo image is unchanged"));
+			 * person who does not is no longer confronted by it.
+			 *
+			 * Since 2026-11-02 the matrix is not one matrix: it is the
+			 * SmartCentre angle (the Sound card's Centre mix choice), so both
+			 * the sentences and the tooltip are written FROM the configured
+			 * angle.  A caption hardcoded for one setting would describe a mix
+			 * the DCP does not contain the moment the user picks another. */
+			auto const angle = Config::instance()->slang().mix_angle_deg;
+			if (angle == 0) {
+				/* Off: both legs are endpoint behaviour -- nothing moves. */
+				if (mono_leg_fed) {
+					_processor_lines.push_back(_("Your mono sound plays from the centre speaker alone"));
+				}
+				if (stereo_legs_fed) {
+					_processor_lines.push_back(_("Left and right pass through unchanged"));
+					_processor_lines.push_back(_("no centre channel is mixed from them"));
+				}
+				if (mono_leg_fed && stereo_legs_fed) {
+					_processor_lines.push_back(_("Both apply: some content is mono, some stereo"));
+				} else if (mono_leg_fed || stereo_legs_fed) {
+					_processor_lines.push_back(_("Nothing is added to the surrounds or the LFE"));
+				}
+			} else {
+				/* cos^2 stays, sin^2 moves: a quarter of the shared energy at
+				 * 30 degrees, half at 45.  Both matrices preserve loudness
+				 * exactly, which is the one number worth saying out loud. */
+				if (mono_leg_fed) {
+					if (angle <= 30) {
+						_processor_lines.push_back(_("Your mono sound is spread over the three front speakers"));
+						_processor_lines.push_back(_("with the centre clearly the loudest of the three"));
+					} else {
+						_processor_lines.push_back(_("Your mono sound is spread over the three front speakers"));
+						_processor_lines.push_back(_("more evenly, the centre less dominant"));
+					}
+				}
+				if (stereo_legs_fed) {
+					if (angle <= 30) {
+						_processor_lines.push_back(_("Some of what left and right share becomes the centre"));
+						_processor_lines.push_back(_("and is taken back out of left and right"));
+					} else {
+						_processor_lines.push_back(_("Half of what left and right share moves to the centre"));
+						_processor_lines.push_back(_("and comes back out of left and right"));
+					}
+				}
+				if (mono_leg_fed && stereo_legs_fed) {
+					_processor_lines.push_back(_("Both apply: some content is mono, some stereo"));
+				} else if (mono_leg_fed) {
+					_processor_lines.push_back(_("Nothing is added to the surrounds or the LFE"));
+				} else if (stereo_legs_fed) {
+					_processor_lines.push_back(_("The mix keeps its loudness exactly at every setting"));
+				}
+				if (mono_leg_fed && !stereo_legs_fed) {
+					_processor_lines.push_back(_("The spread keeps its loudness exactly at every setting"));
+				}
 			}
 
 			_processor_tooltip = _("Smart centre builds the centre channel a mono or stereo source does not have.");
 			if (stereo_legs_fed) {
+				auto const matrix = angle == 0
+					? _("Stereo:  L' = L,  R' = R,  C silent (nothing is mixed)")
+					: angle <= 30
+						? _("Stereo:  C = 0.3536 x (L + R),  L' = 0.933 L - 0.067 R,  R' = -0.067 L + 0.933 R")
+						: _("Stereo:  C = (L + R) / 2,  L' = 0.854 L - 0.146 R,  R' = -0.146 L + 0.854 R");
 				_processor_tooltip += char_to_wx("\n\n");
+				_processor_tooltip += matrix;
+				_processor_tooltip += char_to_wx("\n");
 				_processor_tooltip += _(
-					"Stereo:  C = (L + R) / 2,  L' = L - C,  R' = R - C\n"
-					"L' + C is exactly your original left, and R' + C your original right, "
-					"so the stereo image is unchanged -- the centre is moved there, not copied there."
+					"The mix keeps its loudness exactly: whatever moves to the centre "
+					"is taken back out of left and right."
 					);
 			}
 			if (mono_leg_fed) {
+				auto const matrix = angle == 0
+					? _("Mono:  C = M,  L and R silent (the centre speaker alone)")
+					: angle <= 30
+						? _("Mono:  C = 0.866 x M,  L = R = 0.354 x M")
+						: _("Mono:  C = 0.707 x M,  L = R = 0.5 x M");
 				_processor_tooltip += char_to_wx("\n\n");
+				_processor_tooltip += matrix;
+				_processor_tooltip += char_to_wx("\n");
 				_processor_tooltip += _(
-					"Mono:  C = M,  L = R = 0.707 x M\n"
-					"The centre carries the whole signal and each side sits 3 dB below it. "
-					"That 3 dB per side is the constant-power panning law: a signal carried "
-					"by two speakers at -3 dB each reads the same loudness as the same "
-					"signal in one speaker.  With the centre also at full level, the three "
-					"front speakers together read about +3 dB against mono in the centre "
-					"alone."
+					"The spread keeps its loudness exactly: played on the three front "
+					"speakers together it reads the same as the source."
 					);
 			}
 			_processor_tooltip += char_to_wx("\n\n");
@@ -408,9 +455,18 @@ SlangAudioPipelineView::processor_destinations(int mix_input_index) const
 	}
 
 	/* SmartCenterUpmixer::do_run(): its two legs become L', R' and their mid
-	 * becomes C, so each leg reaches both its own channel and the centre.  The
-	 * mono leg is spread over all three front channels.  The pass-through legs
-	 * (HI/VI/DBP/DBS/Sign) keep their own channel. */
+	 * partly becomes C, so each leg reaches both its own channel and the
+	 * centre; the mono leg is spread over the three front channels.  The
+	 * pass-through legs (HI/VI/DBP/DBS/Sign) keep their own channel.  At mix
+	 * angle 0 nothing reaches the centre: the picture must not draw links the
+	 * matrix does not make. */
+	auto const angle = Config::instance()->slang().mix_angle_deg;
+	if (angle == 0) {
+		if (index == SmartCenterUpmixer::MONO_INPUT) {
+			return { 2 };
+		}
+		return { index };
+	}
 	if (index == SmartCenterUpmixer::MONO_INPUT) {
 		return { 0, 1, 2 };
 	}

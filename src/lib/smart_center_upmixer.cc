@@ -5,7 +5,7 @@
 
     DCP-o-matic is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
-    the Free Software Foundation; either version 2 of the License, or
+    the Free Software Foundation, either version 2 of the License, or
     (at your option) any later version.
 
     DCP-o-matic is distributed in the hope that it will be useful,
@@ -21,6 +21,7 @@
 
 #include "audio_buffers.h"
 #include "audio_mapping.h"
+#include "config.h"
 #include "smart_center_upmixer.h"
 #include <cmath>
 
@@ -38,25 +39,53 @@ using std::vector;
  * tests/test_smart_center_matrix.py slices this block out and compiles it
  * standalone, so the matrix is EXECUTED by the gate rather than eyeballed). */
 
+/** The four gains of the angle-parameterised upmix.
+ *
+ *  `angle_deg` places the mono source and the stereo mid between "nothing
+ *  moves" (0) and "everything moves" (90); the callers compute these ONCE PER
+ *  STREAM, never per sample.  cos^2 of the energy stays where it came from
+ *  and sin^2 moves, so both matrices below conserve power exactly at every
+ *  angle:
+ *
+ *      stereo, m = (L+R)/2:   L' = L - side * m,  C = centre * m
+ *      mono:                  C  = mono_centre * M,  L = R = mono_side * M
+ *
+ *  At angle 0 the stereo pair comes out EXACTLY (0, 0) (1 - cos 0 == 0 in
+ *  IEEE arithmetic) and the mono pair (1, 0), so stereo keeps its bits with a
+ *  silent centre and mono plays from the centre speaker alone.  Angles are
+ *  clamped to [0, 90]: past 90 the sides stop giving energy up and start
+ *  being amplified, which no caller means.
+ */
+static void
+smart_center_gains(int angle_deg, float* side, float* centre,
+		   float* mono_centre, float* mono_side)
+{
+	float const clamped = std::min(90.0f, std::max(0.0f, static_cast<float>(angle_deg)));
+	float const a = clamped * static_cast<float>(M_PI) / 180.0f;
+	*side = 1.0f - std::cos(a);
+	*centre = std::sqrt(2.0f) * std::sin(a);
+	*mono_centre = std::cos(a);
+	*mono_side = std::sin(a) / std::sqrt(2.0f);
+}
+
+
 /** One sample through the upmix matrix.
  *
  *  `left`/`right` are the stereo legs, `mono` the mono leg (zero unless a mono
- *  source is routed there).  The three outputs are the front DCP channels.
- *
- *  Stereo is a mid/side centre EXTRACTION -- l + c == left and r + c == right,
- *  so the image is preserved and dialogue is not doubled into a phantom centre.
- *  Mono is a centre-dominant SPREAD -- c == mono, l == r == side_gain * mono --
- *  which is why it needs its own leg: with a mono signal on both stereo legs,
- *  l and r come out identically zero and no gain can recover it.
+ *  source is routed there); the gains come from smart_center_gains().  The
+ *  three outputs are the front DCP channels.  The two legs' terms add
+ *  linearly, so a film holding one mono AND one stereo content simply runs
+ *  both matrices.
  */
 static void
-smart_center_sample(float left, float right, float mono, float side_gain,
+smart_center_sample(float left, float right, float mono,
+		    float side, float centre, float mono_centre, float mono_side,
 		    float* l, float* r, float* c)
 {
 	float const mid = 0.5f * (left + right);
-	*l = left - mid + side_gain * mono;
-	*r = right - mid + side_gain * mono;
-	*c = mid + mono;
+	*l = left - side * mid + mono_side * mono;
+	*r = right - side * mid + mono_side * mono;
+	*c = centre * mid + mono_centre * mono;
 }
 
 /* SLANG_SMART_CENTER_MATRIX_END */
@@ -125,6 +154,16 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 	int const N = min(channels, 3);
 	auto out = make_shared<AudioBuffers>(channels, in->frames());
 	out->make_silent();
+	/* The mix angle is a CONFIG preference (the simple UI's Sound card), not a
+	 * film property, so it is read here.  A config the UI never wrote holds
+	 * the default (30, "Soft"); values the UI does not offer are clamped by
+	 * smart_center_gains().  Gains once per call: per-stream, not per-sample. */
+	auto const angle = Config::instance()->slang().mix_angle_deg;
+	float side = 0.0f;
+	float centre = 0.0f;
+	float mono_centre = 0.0f;
+	float mono_side = 0.0f;
+	smart_center_gains(angle, &side, &centre, &mono_centre, &mono_side);
 	/* A film pinned to fewer channels than the mono leg's index has no leg to
 	 * read; the mono term then falls out and the stereo maths is untouched. */
 	auto const have_mono = in->channels() > MONO_INPUT;
@@ -138,10 +177,11 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 		auto const right = have_right ? in->data()[1][i] : 0.0f;
 		auto const mono = have_mono ? in->data()[MONO_INPUT][i] : 0.0f;
 		if (N >= 3) {
-			/* Centre extraction for stereo, centre-dominant spread
-			 * for mono -- see smart_center_sample() above. */
+			/* Angle-parameterised extraction / spread -- see
+			 * smart_center_gains() above. */
 			smart_center_sample(
-				left, right, mono, MONO_SIDE_GAIN,
+				left, right, mono,
+				side, centre, mono_centre, mono_side,
 				&out->data()[0][i], &out->data()[1][i], &out->data()[2][i]
 				);
 		} else {
@@ -155,9 +195,7 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 			 * enough to take this branch has fewer channels than the
 			 * mono leg's own index -- have_mono above is false, and no
 			 * mono content is present in the buffer to pass through at
-			 * any gain.  The previous `+ mono` therefore added nothing,
-			 * under a comment describing a level choice it never got to
-			 * make.  Routing mono into a film pinned below three
+			 * any gain.  Routing mono into a film pinned below three
 			 * channels loses it; the answer to that is the channel
 			 * floor in Film::set_audio_processor(), not arithmetic on a
 			 * value that cannot be non-zero. */
@@ -182,10 +220,11 @@ SmartCenterUpmixer::make_audio_mapping_default(AudioMapping& mapping) const
 	auto const inputs = mapping.input_channels();
 
 	if (inputs == 1) {
-		/* Mono: its own leg, which do_run() spreads C at unity / L,R at
-		 * MONO_SIDE_GAIN.  (Feeding both L/R legs instead -- what this did
-		 * until 2026-07-25 -- puts the whole signal in C and leaves L' and
-		 * R' at exactly zero.) */
+		/* Mono: its own leg, which do_run() spreads at the configured
+		 * angle -- centre-dominant at every setting the UI offers, and
+		 * the centre speaker alone at 0.  (Feeding both L/R legs
+		 * instead -- what this did until 2026-07-25 -- puts the whole
+		 * signal into the difference-zero sides and leaves C empty.) */
 		mapping.set(0, MONO_INPUT, 1);
 		return;
 	}

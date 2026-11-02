@@ -779,6 +779,49 @@ SlangSimplePanel::build_audio_card(wxWindow* parent, wxSizer* sizer)
 	_pipeline = new SlangAudioPipelineView(_audio_card);
 	_audio_card->body()->Add(_pipeline, 1, wxEXPAND);
 
+	/* How much of a mono/stereo source is mixed towards the centre: the smart
+	 * centre's angle, offered as Off / Soft / Hard == 0/30/45 degrees with
+	 * Soft the default.  A segmented control of three flat buttons -- the
+	 * selected one is PRIMARY -- rather than a dropdown: three short words in
+	 * a row answer "which one am I on" at a glance, which is the register this
+	 * screen speaks.  The choice is a config preference, not a film property:
+	 * every DCP this user makes starts from it, and the processor reads it at
+	 * run time (SmartCenterUpmixer::do_run), so nothing has to be re-attached
+	 * or re-mapped when it changes -- only re-measured (see set_mix_angle). */
+	auto mix_row = new wxBoxSizer(wxHORIZONTAL);
+	auto mix_label = new wxStaticText(_audio_card, wxID_ANY, _("Centre mix"));
+	mix_label->SetFont(slang_ui::font(_audio_card, -1));
+	mix_label->SetForegroundColour(p.muted);
+	mix_row->Add(mix_label, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(8));
+
+	_mix_off = new SlangFlatButton(_audio_card, _("Off"), SlangFlatButton::Kind::SECONDARY);
+	_mix_off->SetToolTip(
+		_("Mix nothing. Left and right are passed through unchanged with no centre "
+		  "channel, and mono plays from the centre speaker alone.")
+		);
+	_mix_off->on_click([this]() { set_mix_angle(0); });
+	mix_row->Add(_mix_off, 0, wxALIGN_CENTRE_VERTICAL);
+
+	_mix_soft = new SlangFlatButton(_audio_card, _("Soft"), SlangFlatButton::Kind::SECONDARY);
+	_mix_soft->SetToolTip(
+		_("The default. A quarter of what left and right share becomes a centre "
+		  "channel and comes back out of them; mono is spread over the three front "
+		  "speakers with the centre dominant.")
+		);
+	_mix_soft->on_click([this]() { set_mix_angle(30); });
+	mix_row->Add(_mix_soft, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(8));
+
+	_mix_hard = new SlangFlatButton(_audio_card, _("Hard"), SlangFlatButton::Kind::SECONDARY);
+	_mix_hard->SetToolTip(
+		_("Half of what left and right share moves to the centre; mono is spread "
+		  "more evenly over the three front speakers. Loudness is preserved at "
+		  "every setting.")
+		);
+	_mix_hard->on_click([this]() { set_mix_angle(45); });
+	mix_row->Add(_mix_hard, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(8));
+
+	_audio_card->body()->Add(mix_row, 0, wxEXPAND | wxTOP, FromDIP(10));
+
 	/* The spoken language of the soundtrack.  Optional in the DCP's NAME, where
 	 * an unset language is written as XX -- the convention's own "not
 	 * specified".
@@ -845,6 +888,61 @@ SlangSimplePanel::clear_audio_language()
 	if (_film) {
 		_film->set_audio_language(boost::none);
 		save();
+	}
+}
+
+
+void
+SlangSimplePanel::set_mix_angle(int angle_deg)
+{
+	auto slang = Config::instance()->slang();
+	if (slang.mix_angle_deg == angle_deg) {
+		return;
+	}
+	slang.mix_angle_deg = angle_deg;
+	Config::instance()->set_slang(slang);
+
+	update_mix_angle();
+	if (_pipeline) {
+		_pipeline->refresh_state();
+	}
+
+	/* Re-measure, and only re-measure: the angle is not a film property, so
+	 * there is nothing to save and no mapping to rebuild (the processor reads
+	 * the config at run time).  But the analysis levels the film against the
+	 * mix it measured, and that mix just changed -- its peak, and so the
+	 * auto-gain it produced, belong to an angle the export will not use.
+	 * maybe_analyse_audio_gain() cancels any in-flight analysis (the job only
+	 * applies gain at its very end, so a superseded one never writes), and the
+	 * job re-runs rather than hitting its digest cache because
+	 * SlangAudioAnalyseJob::mix_digest() folds the angle in.  It is also a
+	 * no-op by itself when auto-gain is off or there is no audio, which is
+	 * exactly the set of films that have nothing to re-measure. */
+	if (_film) {
+		_film->maybe_analyse_audio_gain();
+	}
+}
+
+
+void
+SlangSimplePanel::update_mix_angle()
+{
+	if (!_mix_off) {
+		return;
+	}
+
+	auto const angle = Config::instance()->slang().mix_angle_deg;
+	_mix_off->set_kind(angle == 0 ? SlangFlatButton::Kind::PRIMARY
+				      : SlangFlatButton::Kind::SECONDARY);
+	_mix_soft->set_kind(angle == 30 ? SlangFlatButton::Kind::PRIMARY
+					: SlangFlatButton::Kind::SECONDARY);
+	_mix_hard->set_kind(angle == 45 ? SlangFlatButton::Kind::PRIMARY
+					: SlangFlatButton::Kind::SECONDARY);
+	/* A config hand-edited to some other angle shows no PRIMARY member: the
+	 * buttons say what they will WRITE, never what merely happens to be set,
+	 * and the honest picture of the mix stays in the pipeline view above. */
+	for (auto button: { _mix_off, _mix_soft, _mix_hard }) {
+		button->Enable(_sensitive);
 	}
 }
 
@@ -2417,6 +2515,7 @@ SlangSimplePanel::update_all()
 	update_content_type();
 	update_credits();
 	update_audio_language();
+	update_mix_angle();
 	update_action_row();
 	if (_pipeline) {
 		_pipeline->refresh_state();

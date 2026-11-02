@@ -147,6 +147,16 @@ private:
 	 *  and the one a film gets until someone says otherwise. */
 	void choose_audio_language();
 	void clear_audio_language();
+	/** Write the smart-centre mix angle (0 = off, 30 = soft, 45 = hard) to the
+	 *  config, refresh the Sound card's segmented choice and the pipeline
+	 *  picture, and re-measure the mix -- the angle changes what the analysis
+	 *  measures, so leaving the old peak standing would level the film against
+	 *  a mix that no longer exists. */
+	void set_mix_angle(int angle_deg);
+	/** The single owner of the segmented choice's state: reads the config,
+	 *  never a cached member, so a config written by anything else cannot
+	 *  leave the buttons asserting a mix the export will not make. */
+	void update_mix_angle();
 	/** Pick the language of one subtitle file (its own, not the film's). */
 	void choose_subtitle_language(std::weak_ptr<Content> content);
 	/** Open the Settings screen: the answers that are the same for every DCP
@@ -247,6 +257,7 @@ private:
 	 *  that the film has since got shorter than. */
 	void update_credits();
 	void update_audio_language();
+	void update_mix_angle();
 	void update_action_row();
 	void update_all();
 
@@ -330,6 +341,14 @@ private:
 
 	SlangCard* _audio_card = nullptr;
 	SlangAudioPipelineView* _pipeline = nullptr;
+	/** The Sound card's Centre mix choice: a segmented control of three flat
+	 *  buttons (Off / Soft / Hard == 0/30/45 degrees) whose selected member
+	 *  is PRIMARY.  The state lives in Config::Slang::mix_angle_deg -- there
+	 *  is deliberately no cached member to go stale; update_mix_angle() reads
+	 *  the config every time. */
+	SlangFlatButton* _mix_off = nullptr;
+	SlangFlatButton* _mix_soft = nullptr;
+	SlangFlatButton* _mix_hard = nullptr;
 	SlangFlatButton* _audio_language = nullptr;
 	SlangFlatButton* _audio_language_clear = nullptr;
 	/** Shown only while no language is set: says what the essence will claim

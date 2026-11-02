@@ -728,6 +728,14 @@ public:
 		 *  set, apply the smart-centre mid/side-extraction upmix (derives a
 		 *  centre from L/R and removes it from them, rather than summing) */
 		bool smart_center = true;
+		/** the smart-centre mix angle in degrees (SmartCenterUpmixer reads
+		 *  this at run time; the simplified UI's Sound card offers 0 = Off,
+		 *  30 = Soft, 45 = Hard).  30 by default.  Power-preserving at every
+		 *  angle; 0 mixes nothing (stereo passes through, mono stays in the
+		 *  centre speaker alone).  Values outside [0, 90] are clamped by the
+		 *  processor, and values the UI does not offer simply show no
+		 *  selected member in the segmented choice. */
+		int mix_angle_deg = 30;
 		/** probe the source video's real bit rate when making the DCP and
 		 *  set the film's JPEG2000 bandwidth to match it */
 		bool match_source_bitrate = true;

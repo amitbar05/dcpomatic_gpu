@@ -1829,6 +1829,7 @@ Config::Slang::Slang(cxml::ConstNodePtr node)
 	, socket(node->optional_string_child("Socket").get_value_or("/tmp/j2k_frames.sock"))
 	, auto_gain(node->optional_bool_child("AutoGain").get_value_or(true))
 	, smart_center(node->optional_bool_child("SmartCentre").get_value_or(true))
+	, mix_angle_deg(node->optional_number_child<int>("MixAngle").get_value_or(30))
 	, match_source_bitrate(node->optional_bool_child("MatchSourceBitrate").get_value_or(true))
 	, simple_ui(node->optional_bool_child("SimpleUI").get_value_or(false))
 {
@@ -1848,6 +1849,9 @@ Config::Slang::as_xml(xmlpp::Element* node) const
 	cxml::add_text_child(node, "Socket", socket);
 	cxml::add_text_child(node, "AutoGain", auto_gain ? "1" : "0");
 	cxml::add_text_child(node, "SmartCentre", smart_center ? "1" : "0");
+	/* A config written before 2026-11-02 has no <MixAngle>: it reads back as
+	 * the 30-degree default, which is what those configs were mixed at. */
+	cxml::add_text_child(node, "MixAngle", fmt::to_string(mix_angle_deg));
 	cxml::add_text_child(node, "MatchSourceBitrate", match_source_bitrate ? "1" : "0");
 	cxml::add_text_child(node, "SimpleUI", simple_ui ? "1" : "0");
 }

@@ -5,7 +5,7 @@
 
     DCP-o-matic is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
-    the Free Software Foundation; either version 2 of the License, or
+    the Free Software Foundation, either version 2 of the License, or
     (at your option) any later version.
 
     DCP-o-matic is distributed in the hope that it will be useful,
@@ -28,69 +28,66 @@
 
 
 /** @class SmartCenterUpmixer
- *  @brief Mono/stereo -> L/C/R with a mid/side centre-EXTRACTION matrix.
+ *  @brief Mono/stereo -> L/C/R at a spread ANGLE, power-conserving at every
+ *  setting.
  *
  *  Cinema dialogue belongs in the CENTRE speaker, but mono/stereo sources have
- *  no discrete centre.  This processor derives one and REMOVES it from L/R, so
- *  dialogue plays from the centre alone rather than the centre plus a phantom
- *  in L+R ("doubling"):
+ *  no discrete centre.  This processor derives one at an angle theta (degrees,
+ *  from Config::Slang::mix_angle_deg; the simplified UI's Sound card offers
+ *  0 = Off, 30 = Soft, 45 = Hard):
  *
- *      mid = (L + R) / 2 ;  C = mid ;  L' = L - mid ;  R' = R - mid
+ *    stereo, m = (L+R)/2:   L' = L - (1 - cos t) * m
+ *                           R' = R - (1 - cos t) * m
+ *                           C  = sqrt(2) * sin t * m
+ *    mono (its own leg):    C  = cos t * M
+ *                           L  = R = sin t / sqrt(2) * M
  *
- *  L' + C = L and R' + C = R exactly (the stereo image is preserved for an
- *  equidistant listener); fully-correlated content lands in C with |C| <= 1 by
- *  construction (no clipping needed); out-of-phase content cancels in C.  This
- *  is DCP-o-matic's own Mid/Side decode routed to L/C/R.  LFE/Ls/Rs are left
- *  silent -- cinema surrounds are calibrated lower and are an array with their
- *  own delay, and LFE is a dedicated effects channel, so neither is derived
- *  from front content (ISDCF Doc4 Note 1: not all channels need to be present).
+ *  cos^2(t) of the energy stays in the speakers it came from and sin^2(t)
+ *  moves, so BOTH matrices satisfy L'^2 + R'^2 + C^2 = L^2 + R^2 (+ M^2)
+ *  exactly, per sample, at EVERY angle: the angle places the sound, it is not
+ *  a level control.  At 30 deg the stereo C is (L+R)/(2*sqrt(2)) -- the fixed
+ *  matrix this class shipped before 2026-11-02 -- and the mono side gain is
+ *  the same constant, so the two legs sit level-matched.
  *
- *  MONO sources take the third input leg (MONO_INPUT) instead of being fed to
- *  both of the L/R legs, and are SPREAD across the three front channels:
+ *  The endpoints:
  *
- *      C = M ;  L = R = MONO_SIDE_GAIN * M
+ *  * t = 0 is OFF, exactly: the stereo gains are (0, 0) in IEEE arithmetic so
+ *    L and R keep their bits with C silent, and mono plays from the centre
+ *    speaker ALONE (cinema practice for a mono print; see below).
+ *  * t = 45 moves half the pair's mid power to C (C = m exactly) and spreads
+ *    mono evenly-ish over the three fronts (0.707/0.5/0.5).
+ *  * t = 90 (not offered in the simple UI) is the all-moved end: sides carry
+ *    only the difference signal, C = sqrt(2)*m -- reachable by hand-editing
+ *    the config; it can push C past full scale on correlated full-scale input.
  *
- *  This is a deliberate departure from cinema practice, made on the project
- *  owner's instruction (2026-07-25): mono belongs in the centre ALONE, because
- *  one signal from three physically separated speakers reaches every off-centre
- *  seat three times and combs.  The centre is kept dominant so dialogue stays
- *  anchored, which is the part that must not be given up.
+ *  What this deliberately gave up (owner's instruction, 2026-11-02): the
+ *  previous matrices were chosen for properties the angle family cannot hold
+ *  at its middle settings.  Stereo used to be a FULL extraction (C = m,
+ *  L' = L - m), which preserves the image exactly (L' + C == L) and never
+ *  doubles dialogue into a phantom; partial extraction leaves part of the mid
+ *  in the sides, so at 30/45 centred content plays from C AND a quieter
+ *  phantom.  Mono used to be C = M with the sides at -3 dB on top, which read
+ *  +3.01 dB Leq(m) against the same content as stereo (pinned by the
+ *  encoder's test_loudness until this change); the power-preserving spread
+ *  removes that gap.  The UI's Off/Soft/Hard names say the same thing in
+ *  user language: 0 mixes nothing, 30 keeps most of the image where it was,
+ *  45 moves half of it.
  *
- *  MONO_SIDE_GAIN is the -3 dB PANNING LAW (1/sqrt(2)), set on the owner's
- *  instruction of 2026-10-25 after the two pan laws were checked against each
- *  other: a signal carried by two speakers at -3 dB each reads the same
- *  loudness as the same signal in ONE speaker under the incoherent (power)
- *  summing a real room does, which is the case that matters for a cinema
- *  seat; -6 dB each (0.5) is the law for PERFECT acoustics, where the two
- *  speakers' pressures add coherently, and it leaves the sides 3 dB short of
- *  the phantom the -3 dB spread builds.  The centre remains dominant either
- *  way -- 3 dB above the sides now, 6 dB before.  The cost, pinned by the
- *  encoder's test_loudness: a mono delivery reads +3.01 dB Leq(m) against the
- *  same content as stereo (was +1.76 dB).
+ *  LFE/Ls/Rs stay silent: cinema surrounds are calibrated lower and are an
+ *  array with their own delay, and LFE is a dedicated effects channel, so
+ *  neither is derived from front content (ISDCF Doc4 Note 1: not all channels
+ *  need to be present).
  *
- *  The law is a statement about a PAIR, and that is where the -3 dB belongs:
- *  "centre" in "panned to centre" is a POSITION between two speakers, not a
- *  speaker, so there is no centre leg for the attenuation to sit on.  The
- *  owner's 2026-10-28 suggestion to attenuate the middle instead was checked
- *  in encoder/scratchpad/r30_pan_law_verify.py and comes out the other way:
- *  C = 0.707 x M with L = R = M reads +3.98 dB against mono in the centre
- *  alone, where the shipped matrix reads +3.01 dB, so moving the attenuation
- *  to the centre makes the delivery louder, not level.  What the check DOES
- *  show is the real cost of keeping the centre at unity: any spread on top of
- *  a unity centre adds power, and the only matrix that preserves the mono
- *  reference exactly is the three-way 1/sqrt(3) split (-4.81 dB on all three
- *  legs), which the 2026-07-25 "centre stays dominant" instruction rules out.
- *  The +3 dB is therefore a deliberate, measured trade, not an oversight.
+ *  MONO sources take a third input leg (MONO_INPUT) rather than being fed to
+ *  both L/R legs: with a mono signal on both stereo legs the sides carry the
+ *  difference (zero) and no linear matrix on (L, R) can spread it.  The extra
+ *  leg carries the missing information, keeps the processor linear and
+ *  time-invariant, and leaves the stereo path bit-identical.
  *
- *  Why a third input leg rather than a signal test: with the mono source fed to
- *  both L/R legs the matrix above yields L' = -R' identically, so NO linear
- *  matrix on (L, R) can produce L' = R' = MONO_SIDE_GAIN * M for mono while
- *  still extracting a real stereo pair (a + b would have to be both 0 and
- *  1/sqrt(2)).  The extra leg carries the missing information, keeps the
- *  processor linear and time-invariant, and leaves the stereo path
- *  bit-identical.
- *
- *  Mirrors encoder/src/dcp/audio_mix.py (the GPU export's Python reference).
+ *  Mirrors encoder/src/dcp/audio_mix.py (the GPU export's Python reference)
+ *  and dcp_audio/dcp_audio/mix.py (the standalone package's reference
+ *  implementation, where the two families are tested against the same
+ *  power-preservation identity).
  */
 class SmartCenterUpmixer : public AudioProcessor
 {
@@ -105,10 +102,11 @@ public:
 	/** Input leg a mono source is routed to (the L/R legs stay for stereo). */
 	static constexpr int MONO_INPUT = 2;
 
-	/** Level the mono signal reaches L and R at, relative to the centre:
-	 *  -3 dB, the panning law (see the class comment for why not -6).
-	 *  The centre stays at unity. */
-	static constexpr float MONO_SIDE_GAIN = 0.70710678f;
+	/** The default spread angle in degrees: 30, the "Soft" simple-UI choice.
+	 *  Every gain below 1 at that setting, so an in-range input cannot leave
+	 *  range (at 45 the gains are 0.854/0.854/1.0 -- C can touch but not
+	 *  pass full scale; see the class comment for 90). */
+	static constexpr int DEFAULT_ANGLE_DEG = 30;
 
 protected:
 	std::shared_ptr<AudioBuffers> do_run(std::shared_ptr<const AudioBuffers>, int channels) override;
