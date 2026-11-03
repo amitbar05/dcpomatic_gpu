@@ -90,11 +90,13 @@ public:
 
 	/** The user wants the full interface. */
 	boost::signals2::signal<void ()> Advanced;
-	/** The user pressed New: start a fresh project, asking them where it goes
-	 *  and offering to save the current one first.  Distinct from @ref NewFilm,
-	 *  which is this panel's own plumbing for a destination it has ALREADY
-	 *  chosen; this one asks the host to run its full New Film flow, because
-	 *  with no menu bar in this mode the button is the only way to reach it. */
+	/** The user pressed New: drop the current project (the host offers to save
+	 *  it first) and be the fresh session this screen opens as -- empty, no
+	 *  questions, the next project starting when its first video is added
+	 *  (@ref ensure_film asks where the DCP goes then).  Distinct from @ref
+	 *  NewFilm, which is this panel's own plumbing for a destination it has
+	 *  ALREADY chosen; this one asks the host to clear the film, because with
+	 *  no menu bar in this mode the button is the only way to reach it. */
 	boost::signals2::signal<void ()> NewProject;
 	/** Asks the host to create a film in this directory and hand it back via
 	 *  set_film(); the panel needs a film before it can hold any content. */

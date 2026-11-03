@@ -393,8 +393,10 @@ SlangSimplePanel::build_header(wxWindow* parent)
 	/* This screen runs without the menu bar (DOMFrame::set_simple_mode hides
 	 * it), so File -> New has to exist somewhere on the screen itself or a user
 	 * who has finished one DCP has no way to start the next one.  It is the
-	 * host's own New Film flow, not a second implementation of it: the same
-	 * name/location dialog, the same offer to save the project that is open. */
+	 * host's own handler (file_new), not a second implementation of it; that
+	 * handler's simple-mode branch saves-and-clears back to the fresh session,
+	 * with no name/location dialog -- the next project's folder is chosen when
+	 * its first video is added. */
 	/* Preferences went with the menu bar, and the things it holds are not
 	 * decoration: without this button the simplified interface can only make
 	 * DCPs carrying the ISDCF "no registered code" sentinels and DCP-o-matic's
@@ -408,7 +410,7 @@ SlangSimplePanel::build_header(wxWindow* parent)
 	sizer->Add(_settings, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(12));
 
 	_new = new SlangFlatButton(header, _("New..."), SlangFlatButton::Kind::SECONDARY);
-	_new->SetToolTip(_("Start a new project, saving this one first if you want."));
+	_new->SetToolTip(_("Start a new project, saving this one first if you want. The new one begins when you add its video."));
 	_new->on_click([this]() { NewProject(); });
 	sizer->Add(_new, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(12));
 

@@ -423,9 +423,11 @@ public:
 		_simple_panel = new SlangSimplePanel(this);
 		_simple_panel->Advanced.connect(boost::bind(&DOMFrame::set_simple_mode, this, false));
 		/* The header's New button IS File -> New -- the same handler, so the
-		 * name/location dialog, the template, the offer to save the open
-		 * project and the error paths are the menu item's, not a copy of
-		 * them that can drift from it. */
+		 * offer to save the open project and the error paths are the menu
+		 * item's, not a copy of them that can drift from it.  The handler
+		 * itself branches on this screen (see file_new): there are no project
+		 * details to ask for here, so New just saves-and-clears back to the
+		 * state this screen opens in. */
 		_simple_panel->NewProject.connect(boost::bind(&DOMFrame::file_new, this));
 		_simple_panel->NewFilm.connect(boost::bind(&DOMFrame::simple_new_film, this, _1));
 		_simple_panel->MakeDCP.connect(boost::bind(&DOMFrame::jobs_make_dcp_gpu_with_options, this, false));
@@ -640,6 +642,24 @@ private:
 
 	void file_new()
 	{
+#ifdef DCPOMATIC_SLANG
+		/* The simplified screen has no project details to collect.  It opens
+		 * empty and its project is born when the first video is added, with
+		 * the panel asking where the DCP should go at that moment
+		 * (SlangSimplePanel::ensure_film).  Running the full interface's
+		 * name/location dialog here would create an empty project in a folder
+		 * the user picked for content they have not chosen yet -- the opposite
+		 * of the fresh session this screen starts as.  So New on this screen
+		 * offers to save what is open and then is that fresh session again.
+		 * Ctrl-N lands here too (the accelerators outlive the hidden menu
+		 * bar), so the keyboard and the button stay one behaviour. */
+		if (_simple_mode) {
+			if (maybe_save_film<FilmChangedClosingDialog>()) {
+				set_film(shared_ptr<Film>());
+			}
+			return;
+		}
+#endif
 		FilmNameLocationDialog dialog(this, _("New Film"), true);
 		int const r = dialog.ShowModal();
 
