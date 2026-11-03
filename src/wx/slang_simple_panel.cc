@@ -1837,7 +1837,7 @@ SlangSimplePanel::ensure_film(boost::filesystem::path const& first_content, bool
 
 		/* The same dialog and the same remembered start folder as the output
 		 * card's "Choose...", so where the user keeps DCPs is learned once. */
-		DirDialog dialog(this, _("Choose the folder for your DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
+		DirDialog dialog(this, _("Choose output folder for the DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
 		if (!dialog.show() || dialog.path().empty()) {
 			return false;
 		}
@@ -2280,7 +2280,7 @@ SlangSimplePanel::change_output_folder()
 			return;
 		}
 
-		DirDialog dialog(this, _("Choose the folder for your DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
+		DirDialog dialog(this, _("Choose output folder for the DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
 		if (!dialog.show()) {
 			return;
 		}
