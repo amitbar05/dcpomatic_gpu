@@ -232,21 +232,26 @@ private:
 	void update_output_copy_path_enabled();
 	/** @return where the project should live if the user picked @p chosen as
 	 *  the output folder: @p chosen itself when it is new or empty, otherwise a
-	 *  subfolder of it named after the film (see the definition for why a
-	 *  non-empty folder must never be used directly).  boost::none if no free
-	 *  name could be found -- the caller must NOT fall back to a colliding path,
-	 *  because the move's failure rollback deletes whatever it is given. */
-	boost::optional<boost::filesystem::path> project_folder_for(boost::filesystem::path const& chosen) const;
+	 *  subfolder of it named after @p stem_hint (or, when that is empty, the
+	 *  film) -- see the definition for why a non-empty folder must never be
+	 *  used directly.  boost::none if no free name could be found -- the caller
+	 *  must NOT fall back to a colliding path, because the move's failure
+	 *  rollback deletes whatever it is given. */
+	boost::optional<boost::filesystem::path> project_folder_for(boost::filesystem::path const& chosen, std::string const& stem_hint = std::string()) const;
 	/** Bring a pre-2026-07-25 mono mapping onto the upmixer's mono leg and
 	 *  re-measure, so what this screen draws matches what the export makes. */
 	void migrate_mono_mapping();
 
-	/** Make sure there is a film to put content into, inventing a project
-	 *  folder next to DCP-o-matic's default one if the user has not chosen a
-	 *  destination yet.  @param as_subtitles true when the content that
-	 *  triggered this is a subtitle file, so the invented project is named
-	 *  "DCP" rather than after a .srt.  @return false if no film could be
-	 *  made. */
+	/** Make sure there is a film to put content into.  With no project yet,
+	 *  asks where the DCP should go and creates the project folder there --
+	 *  every project file (metadata.xml, the log, the analysis cache, the DCP
+	 *  itself) is written into that folder, and the import-time audio analysis
+	 *  starts as soon as the content lands, so the question cannot wait for
+	 *  the output card.  @param as_subtitles true when the content that
+	 *  triggered this is a subtitle file, so a subfolder inside a non-empty
+	 *  pick is named "DCP" rather than after a .srt.  @return false if the
+	 *  user cancelled or no film could be made; the caller aborts the add,
+	 *  leaving nothing behind. */
 	bool ensure_film(boost::filesystem::path const& first_content, bool as_subtitles = false);
 	void add_paths(std::vector<boost::filesystem::path> paths, bool as_subtitles);
 

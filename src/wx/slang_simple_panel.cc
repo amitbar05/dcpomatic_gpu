@@ -1814,16 +1814,18 @@ SlangSimplePanel::ensure_film(boost::filesystem::path const& first_content, bool
 		return true;
 	}
 
-	/* No project yet: put one beside the user's other films, named after what
-	 * they just added, so nothing has to be answered before the first video
-	 * can go in.  The output card shows where that landed and offers to move
-	 * it. */
-	optional<boost::filesystem::path> path;
+	/* No project yet: ask where the DCP should go, and put the project there.
+	 * The question cannot wait for the output card: the project folder is not
+	 * just where the DCP is written -- metadata.xml, the log and the audio
+	 * analysis cache live in it too, and the analysis starts the moment the
+	 * content lands (Film::add_content -> maybe_analyse_audio_gain).  The old
+	 * behaviour (invent a folder beside the user's other films first, offer to
+	 * move it later) ran that analysis and saved those files into a folder the
+	 * user had never chosen, which change_output_folder() then had to copy
+	 * somewhere else and delete.  Cancelling -- or a failed pick -- aborts the
+	 * add: content is examined before this runs (add_paths) and added after
+	 * it, so nothing is left behind. */
 	try {
-		auto const base = Config::instance()->default_directory_or(
-			wx_to_std(wxStandardPaths::Get().GetDocumentsDir())
-			);
-
 		/* A subtitle dropped first is not what the project is called: the film
 		 * (and therefore the DCP) would be named after a .srt, and add_paths()
 		 * only renames the film when it is still empty -- so the name would
@@ -1833,13 +1835,29 @@ SlangSimplePanel::ensure_film(boost::filesystem::path const& first_content, bool
 			stem = "DCP";
 		}
 
-		path = unique_child(base, stem);
-		if (!path) {
+		/* The same dialog and the same remembered start folder as the output
+		 * card's "Choose...", so where the user keeps DCPs is learned once. */
+		DirDialog dialog(this, _("Choose the folder for your DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
+		if (!dialog.show() || dialog.path().empty()) {
+			return false;
+		}
+
+		auto const chosen = dcp::filesystem::weakly_canonical(dialog.path());
+
+		if (dcp::filesystem::exists(chosen / "metadata.xml")) {
+			error_dialog(this, _("There is already a project in that folder.  Choose an empty folder instead."));
+			return false;
+		}
+
+		auto const target = project_folder_for(chosen, stem);
+		if (!target) {
 			error_dialog(this, _("Could not find a free folder name for the new project."));
 			return false;
 		}
+
+		NewFilm(*target);
 	} catch (std::exception& e) {
-		/* Reading the default directory can fail -- an unreadable share, a dead
+		/* Reading the chosen folder can fail -- an unreadable share, a dead
 		 * NFS mount.  Uncaught, that reaches wxApp::OnExceptionInMainLoop, which
 		 * reports it and then TERMINATES the program: the user loses whatever
 		 * they were doing because a folder could not be stat'd. */
@@ -1847,7 +1865,6 @@ SlangSimplePanel::ensure_film(boost::filesystem::path const& first_content, bool
 		return false;
 	}
 
-	NewFilm(*path);
 	return static_cast<bool>(_film);
 }
 
@@ -2175,7 +2192,7 @@ SlangSimplePanel::remove_subtitle(weak_ptr<Content> weak)
 
 
 optional<boost::filesystem::path>
-SlangSimplePanel::project_folder_for(boost::filesystem::path const& chosen) const
+SlangSimplePanel::project_folder_for(boost::filesystem::path const& chosen, string const& stem_hint) const
 {
 	/* The chosen folder IS the project folder when that is safe -- it does not
 	 * exist yet, or it is empty -- and otherwise the project goes in a
@@ -2186,9 +2203,9 @@ SlangSimplePanel::project_folder_for(boost::filesystem::path const& chosen) cons
 	 * copies all of that into the destination and then DELETES the old folder.
 	 * Pointed at a folder the user actually keeps things in -- Documents, a
 	 * drive root -- it would scatter those files among their own and leave
-	 * nothing to undo it from.  ensure_film() invents <base>/<name> when it
-	 * creates a project for exactly the same reason; this keeps "change it
-	 * later" behaving like "choose it the first time".
+	 * nothing to undo it from.  ensure_film() applies this same rule when the
+	 * project is first placed, so "choose it the first time" and "change it
+	 * later" put the project in the same place.
 	 */
 	if (!dcp::filesystem::exists(chosen)) {
 		return chosen;
@@ -2198,7 +2215,10 @@ SlangSimplePanel::project_folder_for(boost::filesystem::path const& chosen) cons
 		return chosen;
 	}
 
-	auto stem = _film ? _film->name() : string();
+	/* An empty hint means "the film's own name" -- the move case, where the
+	 * film exists and carries its title.  ensure_film() has no film yet
+	 * (nothing has been added), so it passes the first content's stem. */
+	auto stem = !stem_hint.empty() ? stem_hint : (_film ? _film->name() : string());
 	boost::algorithm::trim(stem);
 	if (stem.empty()) {
 		stem = "DCP";
