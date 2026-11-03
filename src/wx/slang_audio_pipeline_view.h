@@ -50,6 +50,11 @@ class wxGraphicsContext;
  *  happens to them in the middle, and the DCP soundtrack that comes out on the
  *  right, with the levels the GPU analysis actually measured.
  *
+ *  Channels keep their speaker letters across the whole pipe: a mono source's
+ *  single channel is C, it crosses the processing box as a labelled lane, and
+ *  the outgoing links land on the DCP's own L/C/R rows -- so "the C channel
+ *  goes into L, C and R" is something the picture says by itself.
+ *
  *  Everything shown is read back from the Film (and from the analysis results
  *  SlangAudioAnalyseJob persists on it), never from anything this view computes
  *  itself: the point of the display is to show what the export will really do,
@@ -95,6 +100,15 @@ private:
 	{
 		int index = 0;
 		wxString name;
+		/** some source channel is mapped into this input.  Fed inputs are drawn
+		 *  as labelled lanes across the processing box; unfed ones are not
+		 *  drawn at all -- a bright dot that carries nothing is exactly how a
+		 *  mono source came to read as three parallel routes instead of one. */
+		bool fed = false;
+		/** the source column's letter for the first channel mapped in (C, L,
+		 *  R ...), shown on the lane so the pipe keeps channel identities end
+		 *  to end. */
+		wxString label;
 		double y = 0;
 	};
 
@@ -118,10 +132,18 @@ private:
 	};
 
 	void paint();
-	void paint_empty(wxGraphicsContext* gc, wxString message);
+	/** The diagram itself, drawn into any context over @ref client; the event
+	 *  handler wraps it in a buffered paint DC, and anything else (an
+	 *  offscreen render, a preview) can drive it directly. */
+	void paint(wxGraphicsContext* gc, wxRect client);
+	void paint_empty(wxGraphicsContext* gc, wxString message, wxRect const& client);
 	void draw_column_heading(wxGraphicsContext* gc, wxString text, double x, double y, double width);
 	void draw_meter(wxGraphicsContext* gc, wxRect const& rect, double dbfs, bool live);
 	void draw_link(wxGraphicsContext* gc, double x0, double y0, double x1, double y1, bool strong);
+	/** Height of the processing box: title, one lane per fed input, then the
+	 *  description lines.  Used by paint() and by DoGetBestSize(), which must
+	 *  agree or the box outgrows the height the sizer was promised. */
+	int mix_box_height() const;
 	/** Which DCP channels the current audio processor feeds from its own input
 	 *  @ref mix_input_index; identity for anything but the smart-centre upmix. */
 	std::vector<int> processor_destinations(int mix_input_index) const;
@@ -153,6 +175,10 @@ private:
 	bool _analysing = false;
 	boost::optional<float> _progress;
 	wxString _measurement_note;
+	/** best height promised at the last refresh_state(); -1 before the first,
+	 *  so the view invalidates its best size whenever the content changes it
+	 *  (rows, lanes or description lines -- see refresh_state). */
+	int _best_size_height = -1;
 };
 
 

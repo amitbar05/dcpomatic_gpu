@@ -64,18 +64,23 @@ to_dbfs(double linear)
  *  ("1:1", "1:2"), which is exact but means nothing to someone who just dropped
  *  a video in.  For a single mono or stereo stream the convention is
  *  unambiguous -- and is precisely what the smart-centre processor assumes when
- *  it reads legs 0 and 1 -- so name those; anything else (multiple streams,
- *  unusual channel counts, a layout we would have to guess at) keeps the exact
- *  name rather than risking a confident mislabel.
+ *  it reads legs 0 and 1 -- so name those the way the DCP column names its own
+ *  channels: speaker letters.  A mono file's one channel is C, not "Mono" --
+ *  that is its identity on every path this screen can draw (a no-processor
+ *  film maps mono onto the centre by default, and the upmixer's mono leg
+ *  carries it centre-dominant, the centre speaker alone at angle 0), so the
+ *  picture reads C in, C -- with L and R alongside -- out.  Anything else
+ *  (multiple streams, unusual channel counts, a layout we would have to guess
+ *  at) keeps the exact name rather than risking a confident mislabel.
  */
 static wxString
 source_channel_name(int channel, int channels, std::string const& exact)
 {
 	if (channels == 1) {
-		return _("Mono");
+		return char_to_wx("C");
 	}
 	if (channels == 2) {
-		return channel == 0 ? _("Left") : _("Right");
+		return channel == 0 ? char_to_wx("L") : char_to_wx("R");
 	}
 	return std_to_wx(exact);
 }
@@ -137,8 +142,6 @@ SlangAudioPipelineView::set_measurement_note(wxString note)
 void
 SlangAudioPipelineView::refresh_state()
 {
-	auto const previous_rows = _sources.size() + _outputs.size();
-
 	_sources.clear();
 	_mix_inputs.clear();
 	_outputs.clear();
@@ -358,6 +361,13 @@ SlangAudioPipelineView::refresh_state()
 				if (_mix_inputs[m].index < mapping.output_channels()
 				    && mapping.get(c, _mix_inputs[m].index) > 0) {
 					channel.destinations.push_back(static_cast<int>(m));
+					_mix_inputs[m].fed = true;
+					/* First feeder names the lane, with the same letter the
+					 * source column shows, so the link reads C -> C / L -> L
+					 * and the channel's identity survives the box. */
+					if (_mix_inputs[m].label.IsEmpty()) {
+						_mix_inputs[m].label = channel.name;
+					}
 				}
 			}
 			source.channels.push_back(channel);
@@ -398,15 +408,7 @@ SlangAudioPipelineView::refresh_state()
 	 * says, so the picture can never claim a channel is empty when the
 	 * soundtrack has audio in it. */
 	for (size_t m = 0; m < _mix_inputs.size(); ++m) {
-		bool fed = false;
-		for (auto const& source: _sources) {
-			for (auto const& channel: source.channels) {
-				if (std::find(channel.destinations.begin(), channel.destinations.end(), static_cast<int>(m)) != channel.destinations.end()) {
-					fed = true;
-				}
-			}
-		}
-		if (!fed) {
+		if (!_mix_inputs[m].fed) {
 			continue;
 		}
 		for (auto destination: processor_destinations(static_cast<int>(m))) {
@@ -421,7 +423,12 @@ SlangAudioPipelineView::refresh_state()
 		}
 	}
 
-	if (previous_rows != _sources.size() + _outputs.size()) {
+	/* Re-layout when the promised best size moves, whatever moved it: the
+	 * row counts, but equally the lane count or the description lines, which
+	 * a mix-angle flip changes in place (a mono-and-stereo film at 45 degrees
+	 * stands taller than both side columns). */
+	if (DoGetBestSize().y != _best_size_height) {
+		_best_size_height = DoGetBestSize().y;
 		InvalidateBestSize();
 		if (GetContainingSizer()) {
 			GetContainingSizer()->Layout();
@@ -477,6 +484,24 @@ SlangAudioPipelineView::processor_destinations(int mix_input_index) const
 }
 
 
+int
+SlangAudioPipelineView::mix_box_height() const
+{
+	auto const lane_row = GetCharHeight() + FromDIP(4);
+	int lanes = 0;
+	for (auto const& input: _mix_inputs) {
+		if (input.fed) {
+			++lanes;
+		}
+	}
+	return FromDIP(8) + GetCharHeight() + FromDIP(6)
+		+ lanes * lane_row
+		+ FromDIP(4)
+		+ static_cast<int>(_processor_lines.size()) * (GetCharHeight() + FromDIP(2))
+		+ FromDIP(8);
+}
+
+
 wxSize
 SlangAudioPipelineView::DoGetBestSize() const
 {
@@ -485,6 +510,11 @@ SlangAudioPipelineView::DoGetBestSize() const
 	for (auto const& source: _sources) {
 		source_rows += 2 + static_cast<int>(source.channels.size());
 	}
+	/* The processing column has its own stack -- the mix box with its lanes,
+	 * then the gain box -- and it can stand taller than either side column
+	 * (a direct film with six fed channels, say), so it gets a vote in the
+	 * best height too. */
+	auto const processing_stack = mix_box_height() + FromDIP(14) + GetCharHeight() * 3 + FromDIP(22);
 	auto const rows = std::max({ source_rows, static_cast<int>(_outputs.size()), 6 });
 	/* Always reserve the footnote's line, even before there is a footnote to
 	 * put in it: the note appears and disappears as measurements come and go,
@@ -492,7 +522,10 @@ SlangAudioPipelineView::DoGetBestSize() const
 	 * re-laid-out each time -- which is exactly the sort of thing that gets
 	 * missed, leaving the note clipped off the bottom. */
 	auto const note = GetCharHeight() + FromDIP(12);
-	return wxSize(FromDIP(560), FromDIP(58) + rows * row + note + FromDIP(12));
+	return wxSize(
+		FromDIP(560),
+		FromDIP(58) + std::max(rows * row, processing_stack) + note + FromDIP(12)
+		);
 }
 
 
@@ -554,14 +587,13 @@ SlangAudioPipelineView::draw_meter(wxGraphicsContext* gc, wxRect const& rect, do
 
 
 void
-SlangAudioPipelineView::paint_empty(wxGraphicsContext* gc, wxString message)
+SlangAudioPipelineView::paint_empty(wxGraphicsContext* gc, wxString message, wxRect const& client)
 {
 	auto const p = slang_ui::palette();
-	wxRect const rect(GetSize());
 	gc->SetFont(gc->CreateFont(slang_ui::font(this, 0), p.muted));
 	wxDouble width, height, descent, leading;
 	gc->GetTextExtent(message, &width, &height, &descent, &leading);
-	gc->DrawText(message, (rect.width - width) / 2, (rect.height - height) / 2);
+	gc->DrawText(message, (client.width - width) / 2, (client.height - height) / 2);
 }
 
 
@@ -576,13 +608,19 @@ SlangAudioPipelineView::paint()
 	if (!gc) {
 		return;
 	}
+	paint(gc.get(), wxRect(GetSize()));
+}
+
+
+void
+SlangAudioPipelineView::paint(wxGraphicsContext* gc, wxRect client)
+{
 	gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
 	auto const p = slang_ui::palette();
-	wxRect const client(GetSize());
 
 	if (!_film || !_any_audio) {
-		paint_empty(gc.get(), _("Add a video or sound file to see its audio pipeline."));
+		paint_empty(gc, _("Add a video or sound file to see its audio pipeline."), client);
 		return;
 	}
 
@@ -603,26 +641,26 @@ SlangAudioPipelineView::paint()
 	auto const heading_y = static_cast<double>(FromDIP(4));
 	auto const body_y = heading_y + GetCharHeight() + FromDIP(12);
 
-	draw_column_heading(gc.get(), _("Source"), source_x, heading_y, source_width);
-	draw_column_heading(gc.get(), _processor_name.IsEmpty() ? _("Routing") : _("Processing"), mix_x, heading_y, mix_width);
-	draw_column_heading(gc.get(), _("DCP soundtrack"), output_x, heading_y, output_width);
+	draw_column_heading(gc, _("Source"), source_x, heading_y, source_width);
+	draw_column_heading(gc, _processor_name.IsEmpty() ? _("Routing") : _("Processing"), mix_x, heading_y, mix_width);
+	draw_column_heading(gc, _("DCP soundtrack"), output_x, heading_y, output_width);
 
 	/* ---- source column ------------------------------------------------- */
 
 	auto y = body_y;
 	for (auto& source: _sources) {
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -1, true), p.text));
-		slang_ui::draw_text(gc.get(), source.title, source_x, y, source_width);
+		slang_ui::draw_text(gc, source.title, source_x, y, source_width);
 		y += GetCharHeight() + FromDIP(2);
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -2), p.muted));
-		slang_ui::draw_text(gc.get(), source.detail, source_x, y, source_width);
+		slang_ui::draw_text(gc, source.detail, source_x, y, source_width);
 		y += GetCharHeight() + FromDIP(6);
 
 		for (auto& channel: source.channels) {
 			channel.y = y + row / 2.0;
 			gc->SetFont(gc->CreateFont(slang_ui::font(this, -1), p.text));
 			slang_ui::draw_text(
-				gc.get(), channel.name, source_x + FromDIP(8), y + FromDIP(2), source_width - FromDIP(24)
+				gc, channel.name, source_x + FromDIP(8), y + FromDIP(2), source_width - FromDIP(24)
 				);
 			gc->SetBrush(wxBrush(channel.destinations.empty() ? p.border : p.accent));
 			gc->SetPen(*wxTRANSPARENT_PEN);
@@ -646,7 +684,7 @@ SlangAudioPipelineView::paint()
 		auto const resulting = output.peak > 0 ? natural + _gain_db : natural;
 
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -1, output.live), output.live ? p.text : p.muted));
-		slang_ui::draw_text(gc.get(), output.name, output_x + FromDIP(10), y + FromDIP(2), label_width);
+		slang_ui::draw_text(gc, output.name, output_x + FromDIP(10), y + FromDIP(2), label_width);
 
 		wxRect const meter(
 			static_cast<int>(output_x + label_width + FromDIP(14)),
@@ -654,7 +692,7 @@ SlangAudioPipelineView::paint()
 			meter_width,
 			FromDIP(10)
 			);
-		draw_meter(gc.get(), meter, output.measured ? resulting : -std::numeric_limits<double>::infinity(), output.live);
+		draw_meter(gc, meter, output.measured ? resulting : -std::numeric_limits<double>::infinity(), output.live);
 
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -2), output.live ? p.muted : slang_ui::mix(p.muted, p.card, 0.5)));
 		/* Per channel, not per film: an unmeasured channel must never be
@@ -663,7 +701,7 @@ SlangAudioPipelineView::paint()
 			? (output.live ? wxString(_("not measured")) : wxString(_("silent")))
 			: format_dbfs(output.peak > 0 ? resulting : -std::numeric_limits<double>::infinity());
 		slang_ui::draw_text(
-			gc.get(), level, meter.GetRight() + FromDIP(8), y + FromDIP(2),
+			gc, level, meter.GetRight() + FromDIP(8), y + FromDIP(2),
 			output_x + output_width - meter.GetRight() - FromDIP(8)
 			);
 
@@ -681,36 +719,67 @@ SlangAudioPipelineView::paint()
 	auto const mix_in_x = mix_x;
 	auto const mix_out_x = mix_x + mix_width;
 
-	/* The mix box: what the source channels are combined into. */
-	auto mix_box_height = GetCharHeight() + FromDIP(16);
-	if (!_processor_lines.empty()) {
-		mix_box_height += static_cast<int>(_processor_lines.size()) * (GetCharHeight() + FromDIP(2));
+	/* Which inputs carry something: each becomes a labelled lane across the
+	 * box -- in-pin, the channel's letter, a rail, out-pin -- so the pipe
+	 * keeps its identities end to end and a mono file visibly shows its one C
+	 * crossing the box and fanning out to L, C and R.  Unfed inputs are not
+	 * drawn at all: a dot that carries nothing looks exactly like a live one,
+	 * which is how this box used to read as three parallel routes. */
+	std::vector<int> lanes;
+	for (size_t m = 0; m < _mix_inputs.size(); ++m) {
+		if (_mix_inputs[m].fed) {
+			lanes.push_back(static_cast<int>(m));
+		}
 	}
+
+	/* The mix box: what the source channels are combined into. */
 	wxRect const mix_box(
 		static_cast<int>(mix_x), static_cast<int>(body_y),
-		static_cast<int>(mix_width), mix_box_height
+		static_cast<int>(mix_width), mix_box_height()
 		);
-	slang_ui::rounded_rect(gc.get(), mix_box, FromDIP(8), p.accent_soft, slang_ui::mix(p.accent, p.card, 0.4));
+	slang_ui::rounded_rect(gc, mix_box, FromDIP(8), p.accent_soft, slang_ui::mix(p.accent, p.card, 0.4));
 
 	{
 		auto text_y = static_cast<double>(mix_box.y + FromDIP(8));
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -1, true), p.text));
 		slang_ui::draw_text(
-			gc.get(),
+			gc,
 			_processor_name.IsEmpty() ? _("Direct (no mixing)") : _processor_name,
 			mix_box.x + FromDIP(10), text_y, mix_box.width - FromDIP(20)
 			);
-		text_y += GetCharHeight() + FromDIP(4);
+		text_y += GetCharHeight() + FromDIP(6);
+
+		auto const lane_row = GetCharHeight() + FromDIP(4);
+		for (auto m: lanes) {
+			_mix_inputs[m].y = text_y + lane_row / 2.0;
+
+			gc->SetFont(gc->CreateFont(slang_ui::font(this, -1, true), p.text));
+			slang_ui::draw_text(
+				gc, _mix_inputs[m].label,
+				mix_box.x + FromDIP(12), text_y + FromDIP(2), mix_box.width - FromDIP(24)
+				);
+
+			/* The rail: from the letter across to the out-pin, quietly, so it
+			 * reads as the channel's own path through the box rather than as
+			 * another link. */
+			wxDouble label_width = 0, extent_height = 0, descent = 0, leading = 0;
+			gc->GetTextExtent(_mix_inputs[m].label, &label_width, &extent_height, &descent, &leading);
+			gc->SetPen(wxPen(slang_ui::mix(p.accent, p.card, 0.5), 1.2));
+			gc->SetBrush(*wxTRANSPARENT_BRUSH);
+			auto rail = gc->CreatePath();
+			rail.MoveToPoint(mix_box.x + FromDIP(14) + label_width, _mix_inputs[m].y);
+			rail.AddLineToPoint(mix_out_x - dot, _mix_inputs[m].y);
+			gc->StrokePath(rail);
+
+			text_y += lane_row;
+		}
+
+		text_y += FromDIP(4);
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -2), p.muted));
 		for (auto const& line: _processor_lines) {
-			slang_ui::draw_text(gc.get(), line, mix_box.x + FromDIP(10), text_y, mix_box.width - FromDIP(20));
+			slang_ui::draw_text(gc, line, mix_box.x + FromDIP(10), text_y, mix_box.width - FromDIP(20));
 			text_y += GetCharHeight() + FromDIP(2);
 		}
-	}
-
-	/* Pin the mapping columns down the left edge of the mix box. */
-	for (size_t m = 0; m < _mix_inputs.size(); ++m) {
-		_mix_inputs[m].y = mix_box.y + mix_box.height * (m + 1.0) / (_mix_inputs.size() + 1.0);
 	}
 
 	/* The gain box, below it. */
@@ -720,18 +789,18 @@ SlangAudioPipelineView::paint()
 		static_cast<int>(mix_width),
 		GetCharHeight() * 3 + FromDIP(22)
 		);
-	slang_ui::rounded_rect(gc.get(), gain_box, FromDIP(8), p.card_sunken, p.border);
+	slang_ui::rounded_rect(gc, gain_box, FromDIP(8), p.card_sunken, p.border);
 
 	{
 		auto text_y = static_cast<double>(gain_box.y + FromDIP(8));
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -1, true), p.text));
-		slang_ui::draw_text(gc.get(), _("Automatic gain"), gain_box.x + FromDIP(10), text_y, gain_box.width - FromDIP(20));
+		slang_ui::draw_text(gc, _("Automatic gain"), gain_box.x + FromDIP(10), text_y, gain_box.width - FromDIP(20));
 		text_y += GetCharHeight() + FromDIP(4);
 
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -2), p.muted));
 		if (_analysing) {
 			slang_ui::draw_text(
-				gc.get(),
+				gc,
 				_progress
 					? wxString::Format(_("Measuring the mix on the GPU... %d%%"), static_cast<int>(*_progress * 100))
 					: wxString(_("Measuring the mix on the GPU...")),
@@ -743,23 +812,23 @@ SlangAudioPipelineView::paint()
 				gain_box.x + FromDIP(10), static_cast<int>(text_y) + FromDIP(2),
 				gain_box.width - FromDIP(20), FromDIP(6)
 				);
-			slang_ui::rounded_rect(gc.get(), bar, bar.height / 2.0, p.border);
+			slang_ui::rounded_rect(gc, bar, bar.height / 2.0, p.border);
 			if (_progress) {
 				auto const width = static_cast<int>(std::lround(bar.width * std::min(1.0f, std::max(0.0f, *_progress))));
 				if (width > 2) {
-					slang_ui::rounded_rect(gc.get(), wxRect(bar.x, bar.y, width, bar.height), bar.height / 2.0, p.accent);
+					slang_ui::rounded_rect(gc, wxRect(bar.x, bar.y, width, bar.height), bar.height / 2.0, p.accent);
 				}
 			}
 		} else if (!_have_measurement) {
 			slang_ui::draw_text(
-				gc.get(), _("Not measured yet"), gain_box.x + FromDIP(10), text_y, gain_box.width - FromDIP(20)
+				gc, _("Not measured yet"), gain_box.x + FromDIP(10), text_y, gain_box.width - FromDIP(20)
 				);
 		} else {
 			auto const natural = _natural_peak_dbfs.get_value_or(-std::numeric_limits<double>::infinity());
 			auto const resulting = natural + _gain_db;
 			gc->SetFont(gc->CreateFont(slang_ui::font(this, -2), p.muted));
 			slang_ui::draw_text(
-				gc.get(),
+				gc,
 				std::isfinite(natural)
 					? wxString::Format(_("Mix peak %+.1f dB to %+.1f dB"), natural, resulting)
 					: wxString(_("The mix is silent")),
@@ -788,7 +857,7 @@ SlangAudioPipelineView::paint()
 				summary = wxString::Format(_("%+.1f dB applied to reach the -3.5 dB target"), _gain_db);
 			}
 			gc->SetFont(gc->CreateFont(slang_ui::font(this, -2, true), _gain_db < 0 ? p.warning : p.success));
-			slang_ui::draw_text(gc.get(), summary, gain_box.x + FromDIP(10), text_y, gain_box.width - FromDIP(20));
+			slang_ui::draw_text(gc, summary, gain_box.x + FromDIP(10), text_y, gain_box.width - FromDIP(20));
 		}
 	}
 
@@ -798,7 +867,7 @@ SlangAudioPipelineView::paint()
 		for (auto const& channel: source.channels) {
 			for (auto destination: channel.destinations) {
 				draw_link(
-					gc.get(),
+					gc,
 					source_x + source_width, channel.y,
 					mix_in_x, _mix_inputs[destination].y,
 					true
@@ -807,31 +876,20 @@ SlangAudioPipelineView::paint()
 		}
 	}
 
-	for (size_t m = 0; m < _mix_inputs.size(); ++m) {
-		bool fed = false;
-		for (auto const& source: _sources) {
-			for (auto const& channel: source.channels) {
-				if (std::find(channel.destinations.begin(), channel.destinations.end(), static_cast<int>(m)) != channel.destinations.end()) {
-					fed = true;
-				}
-			}
-		}
-		if (!fed) {
-			continue;
-		}
-		for (auto destination: processor_destinations(static_cast<int>(m))) {
+	for (auto m: lanes) {
+		for (auto destination: processor_destinations(m)) {
 			if (destination < static_cast<int>(_outputs.size())) {
-				draw_link(gc.get(), mix_out_x, _mix_inputs[m].y, output_x, _outputs[destination].y, true);
+				draw_link(gc, mix_out_x, _mix_inputs[m].y, output_x, _outputs[destination].y, true);
 			}
 		}
 	}
 
-	/* Mapping pins on the mix box edges, drawn last so the links tuck under. */
+	/* Lane pins on the mix box edges, drawn last so the links tuck under. */
 	gc->SetPen(*wxTRANSPARENT_PEN);
-	for (auto const& input: _mix_inputs) {
-		gc->SetBrush(wxBrush(p.accent));
-		gc->DrawEllipse(mix_in_x - dot, input.y - dot, dot * 2, dot * 2);
-		gc->DrawEllipse(mix_out_x - dot, input.y - dot, dot * 2, dot * 2);
+	gc->SetBrush(wxBrush(p.accent));
+	for (auto m: lanes) {
+		gc->DrawEllipse(mix_in_x - dot, _mix_inputs[m].y - dot, dot * 2, dot * 2);
+		gc->DrawEllipse(mix_out_x - dot, _mix_inputs[m].y - dot, dot * 2, dot * 2);
 	}
 
 	/* ---- footnote ------------------------------------------------------- */
@@ -839,7 +897,7 @@ SlangAudioPipelineView::paint()
 	if (!_measurement_note.IsEmpty()) {
 		gc->SetFont(gc->CreateFont(slang_ui::font(this, -2), p.muted));
 		slang_ui::draw_text(
-			gc.get(), _measurement_note, source_x,
+			gc, _measurement_note, source_x,
 			std::max(static_cast<double>(gain_box.GetBottom() + FromDIP(10)), stack_bottom + FromDIP(2)),
 			usable
 			);
