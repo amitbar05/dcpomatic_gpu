@@ -187,6 +187,33 @@ slang_natural_peak(double measured_peak, double prior_gain_db)
 		: measured_peak;
 }
 
+/** Whether the server's cumulative peak and the local ground-truth peak agree.
+ *
+ *  Equal values agree, obviously.  The second clause is flush-to-zero: GPU
+ *  fp32 usually runs with denormals flushed, so a batch whose true peak is
+ *  DENORMAL (below FLT_MIN ~ 1.2e-38, i.e. under -382 dBFS) measures exactly
+ *  0.0 on the GPU while the local accumulator holds the exact denormal value,
+ *  and a literal != would trip the sticky mismatch on garbage-in-nothing-out
+ *  arithmetic.  int24-decoded audio cannot get here at all (its LSB is 2^-23,
+ *  seven orders of magnitude above FLT_MIN); only a float32 source carrying
+ *  subnormal samples can, and such a mix refuses auto-gain on the -60 dBFS
+ *  floor whichever value is used.  "Both below FLT_MIN" therefore cannot mask
+ *  a real measurement fault: anything material is >= FLT_MIN, where the exact
+ *  equality still applies.  NaN agrees with nothing (NaN == x and NaN < c are
+ *  both false), so this keeps the sticky check's teeth.
+ *
+ *  (Standalone compilation needs <limits>; the slicing test harness includes
+ *  it for this block, as it already does <cstdio>/<cmath>.) */
+static bool
+slang_peaks_agree(double server_peak, double local_peak)
+{
+	if (server_peak == local_peak) {
+		return true;
+	}
+	float const flt_min = std::numeric_limits<float>::min();
+	return server_peak < flt_min && local_peak < flt_min;
+}
+
 /* SLANG_PEAK_SOURCE_END */
 
 #if BOOST_VERSION >= 106100
@@ -372,12 +399,14 @@ SlangAudioAnalyseJob::flush_audio_batch()
 		 * appends to _batch from the same callback, and this flush runs
 		 * synchronously before the next callback can add anything past what
 		 * was just sent), so the two are cumulative peaks over the identical
-		 * sample set and must match bit-for-bit. A mismatch is only possible
+		 * sample set and must match bit-for-bit.  A mismatch is only possible
 		 * if the server is not actually measuring what this connection sent
-		 * it -- exactly the failure an ACK cannot rule out. Sticky: once
+		 * it -- exactly the failure an ACK cannot rule out.  Sticky: once
 		 * caught, stop trusting this run's server peak even if a later batch
-		 * happens to agree again. */
-		if (_server_peak != _local_peak) {
+		 * happens to agree again.  slang_peaks_agree() makes the one innocent
+		 * divergence -- the GPU flushing a denormal-only batch to zero -- not
+		 * a mismatch. */
+		if (!slang_peaks_agree(_server_peak, _local_peak)) {
 			LOG_GENERAL(N_("Slang audio analysis: server/local peak MISMATCH "
 				       "({} vs {}) -- the GPU path is not measuring the "
 				       "samples this connection sent; the server's peak is "
