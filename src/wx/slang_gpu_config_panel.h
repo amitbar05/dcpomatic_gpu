@@ -21,9 +21,11 @@
 
 /** Preferences page for the Slang/Vulkan GPU J2K encoder (frame-server
  *  integration): enable the GPU export, point at the frame server's socket,
- *  and control the audio automation (GPU auto-gain to just under -3.5 dBFS;
- *  smart-centre upmix for mono/stereo sources).  Mirrors the Grok GPUPage next
- *  door.
+ *  control the audio automation (GPU auto-gain to just under -3.5 dBFS;
+ *  smart-centre upmix for mono/stereo sources), and set how many encode
+ *  workers feed the frame server.  Mirrors the Grok GPUPage next door.
+ *  The simple interface's Settings dialog writes the same Config values, so
+ *  anything it offers has to exist here too.
  *
  *  This page used to carry a "J2K coder" choice (MQ vs HT).  The HT (HTJ2K,
  *  JPEG 2000 Part 15) coder was removed from the integration on 2026-07-31 --
@@ -31,6 +33,11 @@
  *  coder and there is nothing left to pick. */
 
 #pragma once
+
+#include <dcp/warnings.h>
+LIBDCP_DISABLE_WARNINGS
+#include <wx/spinctrl.h>
+LIBDCP_ENABLE_WARNINGS
 
 
 class SlangGPUPage : public dcpomatic::preferences::Page
@@ -59,6 +66,17 @@ private:
 		_socket = new wxTextCtrl(_panel, wxID_ANY);
 		table->Add(_socket, 1, wxEXPAND | wxALL);
 
+		add_label_to_sizer(table, _panel, _("Encode workers (0 = automatic)"), true, 0, wxLEFT | wxRIGHT | wxALIGN_CENTRE_VERTICAL);
+		_workers = new wxSpinCtrl(_panel);
+		_workers->SetRange(0, 128);
+		_workers->SetToolTip(
+			_("How many worker threads feed the GPU frame server concurrently; 0 uses DCP-o-matic's "
+			  "own thread count. Each worker is one connection and one frame in flight on the GPU, "
+			  "and the count is clamped to the encoding-thread setting in any case. "
+			  "DCPOMATIC_SLANG_GPU_THREADS overrides this at runtime.")
+			);
+		table->Add(_workers, 1, wxEXPAND | wxALL);
+
 		_auto_gain = new CheckBox(_panel, _("Analyse audio on the GPU and normalize gain to just under -3.5dB"));
 		_panel->GetSizer()->Add(_auto_gain, 0, wxALL | wxEXPAND, _border);
 
@@ -73,6 +91,7 @@ private:
 		_auto_gain->bind(&SlangGPUPage::changed, this);
 		_smart_center->bind(&SlangGPUPage::changed, this);
 		_match_source_bitrate->bind(&SlangGPUPage::changed, this);
+		_workers->Bind(wxEVT_SPINCTRL, boost::bind(&SlangGPUPage::changed, this));
 
 		setup_sensitivity();
 	}
@@ -84,6 +103,7 @@ private:
 		_auto_gain->Enable(slang.enable);
 		_smart_center->Enable(slang.enable);
 		_match_source_bitrate->Enable(slang.enable);
+		_workers->Enable(slang.enable);
 	}
 
 	void config_changed() override
@@ -95,6 +115,7 @@ private:
 		checked_set(_auto_gain, slang.auto_gain);
 		checked_set(_smart_center, slang.smart_center);
 		checked_set(_match_source_bitrate, slang.match_source_bitrate);
+		checked_set(_workers, slang.workers);
 
 		setup_sensitivity();
 	}
@@ -107,6 +128,7 @@ private:
 		slang.auto_gain = _auto_gain->GetValue();
 		slang.smart_center = _smart_center->GetValue();
 		slang.match_source_bitrate = _match_source_bitrate->GetValue();
+		slang.workers = _workers->GetValue();
 		Config::instance()->set_slang(slang);
 
 		setup_sensitivity();
@@ -114,6 +136,7 @@ private:
 
 	CheckBox* _enable = nullptr;
 	wxTextCtrl* _socket = nullptr;
+	wxSpinCtrl* _workers = nullptr;
 	CheckBox* _auto_gain = nullptr;
 	CheckBox* _smart_center = nullptr;
 	CheckBox* _match_source_bitrate = nullptr;

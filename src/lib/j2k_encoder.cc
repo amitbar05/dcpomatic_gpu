@@ -166,12 +166,24 @@ J2KEncoder::servers_list_changed()
 	 * GPU box (the in-order writer stalls behind the ~10x-slower GPU frames), so
 	 * it is off by default; useful on CPU-poor or GPU-rich machines.
 	 * DCPOMATIC_SLANG_GPU_THREADS sets the Slang feeder-thread count (default:
-	 * heterogeneous=2, otherwise the full master pool).  Grok is unchanged. */
+	 * heterogeneous=2, otherwise the full master pool), and Config::Slang::
+	 * workers -- the simple interface's Settings screen and Preferences -> GPU
+	 * (Slang) -- is the persistent way to set the same thing; the env var wins
+	 * over it so a debugging session is never overridden by the saved config.
+	 * Grok is unchanged. */
 	bool const slang_hetero = slang_enable && getenv("DCPOMATIC_SLANG_HETERO");
 	int slang_gpu = 0;
 	if (slang_enable) {
 		char const* g = getenv("DCPOMATIC_SLANG_GPU_THREADS");
-		slang_gpu = g ? atoi(g) : (slang_hetero ? 2 : config->master_encoding_threads());
+		if (g) {
+			slang_gpu = atoi(g);
+#ifdef DCPOMATIC_SLANG
+		} else if (config->slang().workers > 0) {
+			slang_gpu = config->slang().workers;
+#endif
+		} else {
+			slang_gpu = slang_hetero ? 2 : config->master_encoding_threads();
+		}
 		if (slang_gpu < 1) {
 			slang_gpu = 1;
 		}

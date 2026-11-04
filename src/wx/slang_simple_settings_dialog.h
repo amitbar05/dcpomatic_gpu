@@ -139,6 +139,9 @@ private:
 	CheckBox* _auto_gain = nullptr;
 	CheckBox* _smart_center = nullptr;
 	wxTextCtrl* _socket = nullptr;
+	/** ticked = the worker count below applies; unticked = automatic (0). */
+	CheckBox* _set_workers = nullptr;
+	wxSpinCtrl* _workers = nullptr;
 };
 
 

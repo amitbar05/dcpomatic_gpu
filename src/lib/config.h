@@ -739,6 +739,15 @@ public:
 		/** probe the source video's real bit rate when making the DCP and
 		 *  set the film's JPEG2000 bandwidth to match it */
 		bool match_source_bitrate = true;
+		/** how many encode worker threads feed the frame server at once
+		 *  (0 = automatic: DCP-o-matic's own thread count, which is also
+		 *  what DCPOMATIC_SLANG_GPU_THREADS used to be the only way to
+		 *  change).  Each worker is one connection to frame_server.py and
+		 *  one frame in flight on the GPU; the count is clamped to the
+		 *  master thread count in J2KEncoder::servers_list_changed(), and
+		 *  the env var still takes precedence over this value.  It changes
+		 *  only concurrency, never the codestream. */
+		int workers = 0;
 		/** show the simplified interface (add video + subtitles, pick an
 		 *  output folder, watch the audio pipeline, make the DCP) rather
 		 *  than the full film editor.  Remembered across restarts; the

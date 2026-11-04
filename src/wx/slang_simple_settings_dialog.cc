@@ -459,7 +459,8 @@ SlangSimpleSettingsDialog::build_picture(wxSizer* sizer)
 void
 SlangSimpleSettingsDialog::build_gpu(wxSizer* sizer)
 {
-	auto const slang = Config::instance()->slang();
+	auto config = Config::instance();
+	auto const slang = config->slang();
 
 	auto card = add_card(
 		sizer, _("Sound and the GPU encoder"), _("What happens to your film on the way to the DCP.")
@@ -498,6 +499,36 @@ SlangSimpleSettingsDialog::build_gpu(wxSizer* sizer)
 	_socket->SetToolTip(_("The Unix socket the GPU frame server is listening on."));
 	table->Add(_socket, 1, wxEXPAND);
 
+	/* The checkbox+spinner shape (like "Spoken language" above) is because
+	 * the honest default is AUTOMATIC, not a number: J2KEncoder runs one
+	 * feeder thread per encoding thread by default, and a number picked in
+	 * ignorance of the machine would just be a worse version of that.  The
+	 * tick says "I know why I want this" and only then is a number asked
+	 * for.  Config::Slang::workers carries 0 for the unticked state. */
+	_set_workers = new CheckBox(card, _("Encoder workers"));
+	_set_workers->SetForegroundColour(slang_ui::palette().muted);
+	_set_workers->SetFont(slang_ui::font(card, -1));
+	_set_workers->SetToolTip(
+		_("Limit how many frames are handed to the GPU encoder at the same time. "
+		  "Leave unticked and DCP-o-matic chooses a number to suit this computer.")
+		);
+	table->Add(_set_workers, 0, wxALIGN_CENTRE_VERTICAL);
+	_workers = new wxSpinCtrl(card);
+	/* The range top is the encoding-thread count the runtime clamps to
+	 * (J2KEncoder::servers_list_changed), or the configured worker count if
+	 * that is higher -- a value this screen cannot represent must still not
+	 * be clamped-and-rewritten by an unrelated Save; see the bit-rate box in
+	 * build_picture() for the same rule. */
+	_workers->SetRange(
+		1, std::max(config->master_encoding_threads(), slang.workers)
+		);
+	_workers->SetToolTip(
+		_("How many frames the GPU encoder works on at the same time. Each "
+		  "worker sends one frame at a time; the count never goes above "
+		  "DCP-o-matic's own thread setting.")
+		);
+	table->Add(_workers, 1, wxEXPAND);
+
 	card_note(
 		card,
 		_("This interface always encodes the picture on the GPU; that is what it is for. To make "
@@ -507,6 +538,12 @@ SlangSimpleSettingsDialog::build_gpu(wxSizer* sizer)
 	checked_set(_auto_gain, slang.auto_gain);
 	checked_set(_smart_center, slang.smart_center);
 	checked_set(_socket, slang.socket);
+	_set_workers->bind(&SlangSimpleSettingsDialog::setup_sensitivity, this);
+	checked_set(_set_workers, slang.workers > 0);
+	/* With no explicit count configured the spinner still has to SHOW
+	 * something if the box is ticked: the automatic value, so that ticking
+	 * and saving changes nothing until the number is moved. */
+	checked_set(_workers, slang.workers > 0 ? slang.workers : config->master_encoding_threads());
 }
 
 
@@ -525,6 +562,8 @@ SlangSimpleSettingsDialog::setup_sensitivity()
 
 	_audio_language->enable(_enable_audio_language->GetValue());
 	_territory->enable(_enable_territory->GetValue());
+
+	_workers->Enable(_set_workers->GetValue());
 
 	Layout();
 }
@@ -638,6 +677,10 @@ SlangSimpleSettingsDialog::save()
 	slang.auto_gain = _auto_gain->GetValue();
 	slang.smart_center = _smart_center->GetValue();
 	slang.socket = wx_to_std(_socket->GetValue());
+	/* Unticked writes 0 (automatic), not the number the spinner happens to
+	 * be showing: the spinner's value with the box unticked is just a
+	 * preview of what automatic would give, not a choice the user made. */
+	slang.workers = _set_workers->GetValue() ? _workers->GetValue() : 0;
 	config->set_slang(slang);
 
 	if (!_film) {
