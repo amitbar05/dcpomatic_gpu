@@ -20,8 +20,8 @@
 
 
 /** @file  src/lib/slang_audio_analyse_job.h
- *  @brief SlangAudioAnalyseJob: GPU audio analysis + auto-gain to just
- *  under -3 dBFS, part of the Slang GPU export.
+ *  @brief SlangAudioAnalyseJob: GPU audio analysis + auto-gain to
+ *  -3.5 dBFS, part of the Slang GPU export.
  */
 
 #ifdef DCPOMATIC_SLANG
