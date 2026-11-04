@@ -649,6 +649,11 @@ SlangAudioAnalyseJob::mix_digest() const
 	 * returning the gain computed under the old policy, for good (the mix has
 	 * not changed, so nothing else in this key ever would). */
 	key += fmt::format("|target={:.4f}|maxboost={:.4f}", TARGET_PEAK_DBFS, MAX_BOOST_DB);
+	/* Schema version of the key itself.  Every term above is a property that
+	 * changes the mix or the policy; this one changes when the SET of terms
+	 * does (a term added, renamed or re-scaled), so a stored gain is never
+	 * reinterpreted under a key that would still happen to match. */
+	key += "|dgst=2";
 	return key;
 }
 
