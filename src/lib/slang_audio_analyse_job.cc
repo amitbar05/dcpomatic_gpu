@@ -79,8 +79,8 @@ static int const AUDIO_BATCH_SECONDS = 4;
  *  the shortfall was persisted in _slang_gain_abs_db AND the digest was stored,
  *  so every re-run hit the cache and the mix stayed 6 dB quiet permanently.
  *
- *  Case table for a FINITE cap (target -3.5, cap +6 -- the shipped cap is now
- *  infinite, see MAX_BOOST_DB, but the capping behaviour is what needs a table
+ *  Case table for a FINITE cap (target -3.5, cap +6 -- the shipped cap is
+ *  +20 dB, see MAX_BOOST_DB, but the capping behaviour is what needs a table
  *  and the test compiles this block with cap 6 to execute it; N = natural peak,
  *  D = this function's result, applied = D - prior, stored absolute = D):
  *    prior  0.0, N -3.5 (first run, already at target) -> D   0.0, applied   0.0
@@ -146,25 +146,61 @@ static double const SLANG_SANE_PEAK_MAX = 1.0e3;
 
 /* ...and the symmetric floor. A peak below -60 dBFS is not quiet programme
  * material, it is silence: room tone, 24-bit dither, or a mis-mapped/empty
- * channel. MAX_BOOST_DB is infinite (deliberately -- see the header), so
- * without a floor such a mix is boosted by 60..140 dB, which
+ * channel. MAX_BOOST_DB is finite (+20 dB since 2026-11-04), but a floor is
+ * still needed on the input side: without it such a mix is boosted by the
+ * full 56.5 dB the target asks for, which
  *   (a) ships the noise floor at the target level as if it were the programme,
  *       reported in the success colour because nothing was "capped"; and
  *   (b) produces a per-content gain the rest of the application cannot hold --
  *       AudioPanel's gain control is SetRange(-60, 60), so the film stores
- *       e.g. +81.5 dB while the panel displays 60.0, and one touch of that
- *       control writes 60 back, silently dropping 21.5 dB.
- * -60 dBFS is the largest floor that keeps every applied boost inside that
- * +-60 dB range (target - (-60) = 56.5 dB), so a gain that IS applied is always
- * one the user can see and round-trip. Refusing is the same policy the
- * huge-peak branch above already follows: leave the content gain alone and say
- * so loudly, rather than shipping a confidently-wrong soundtrack. */
+ *       e.g. +56.5 dB while the panel displays 60.0 and one touch of that
+ *       control silently changes the level.
+ * -60 dBFS also keeps every applied boost inside that +-60 dB range, so a
+ * gain that IS applied is always one the user can see and round-trip.
+ * Refusing is the same policy the huge-peak branch above already follows:
+ * leave the content gain alone and say so loudly, rather than shipping a
+ * confidently-wrong soundtrack. */
 static double const SLANG_SANE_PEAK_MIN = 1.0e-3;
+
+/* The ENERGY floor behind the peak floor (mirrors audio_gpu.SANE_RMS_MIN,
+ * 2026-11-04: "add audio recognition of near silence -- it shouldn't auto gain
+ * the audio if near silence"). A mix can PASS the -60 dBFS peak test and still
+ * be near silence: digital black with sparse clicks, a hum bucket, or one
+ * mis-mapped channel. Its energy says noise floor, and any boost would ship
+ * that noise at programme level. -70 dBFS RMS is the same line the Python
+ * side draws (aligned with loudness.SILENCE_FLOOR_DBFS, so "not programme
+ * material" means one thing across the stack); dithered 24-bit digital black
+ * sits near -90 dBFS RMS and real programme of any kind sits far above -70,
+ * so the threshold separates the two populations cleanly. Same policy as the
+ * peak floors: refuse, leave the content gain alone, say so loudly. */
+static double const SLANG_SANE_RMS_MIN = std::pow(10.0, -70.0 / 20.0);
 
 static bool
 slang_peak_is_sane(double peak)
 {
 	return peak >= SLANG_SANE_PEAK_MIN && peak <= SLANG_SANE_PEAK_MAX;
+}
+
+/* Overall (energy-summed across channels) NATURAL RMS from the local
+ * accumulators. The local accumulators run unconditionally over every sample
+ * the Player produced, so this is available whichever peak source was
+ * trusted; sumsq reduction is last-ulp accurate and the floor below is a
+ * 40 dB-wide gate, so ulps are irrelevant here. `prior` is backed out exactly
+ * as finish_channel_stats() does for the per-channel figures, so the floor
+ * tests the SOURCE, not the mix with slang's own previous gain still baked
+ * in (the same natural-vs-measured distinction the peak floors make). */
+static double
+slang_natural_overall_rms(std::vector<double> const& sumsq, double frames,
+			  double prior_gain_db)
+{
+	if (sumsq.empty() || frames <= 0) {
+		return 0.0;
+	}
+	double total = 0;
+	for (auto s: sumsq) {
+		total += s;
+	}
+	return std::sqrt(total / frames) * std::pow(10.0, -prior_gain_db / 20.0);
 }
 
 /* The peak of the mix WITHOUT slang's own previously-applied gain.
@@ -309,6 +345,16 @@ SlangAudioAnalyseJob::analyse(shared_ptr<const AudioBuffers> b, DCPTime time)
 		auto channel_sumsq = _local_channel_sumsq[c];
 		for (int i = 0; i < frames; ++i) {
 			auto const a = std::fabs(d[i]);
+			if (!std::isfinite(a)) {
+				/* A NaN trips none of the comparisons below (every
+				 * comparison against it is false) but squares straight
+				 * into the RMS accumulators; an Inf would put Inf into
+				 * the peak. Flag it and let run() refuse: a
+				 * measurement over a non-finite mix is meaningless
+				 * (the server side rejects such blocks outright, in
+				 * audio_gpu._reject_bad_samples). */
+				_local_nonfinite = true;
+			}
 			if (a > _local_peak) {
 				_local_peak = a;
 			}
@@ -517,6 +563,54 @@ SlangAudioAnalyseJob::run()
 		set_state(FINISHED_OK);
 		return;
 	}
+
+	/* A non-finite sample seen by the LOCAL accumulator, which runs over every
+	 * sample regardless of server reachability -- so this fires whichever side
+	 * measured (on the server path the batch is rejected outright by
+	 * audio_gpu._reject_bad_samples and the run has already fallen back to
+	 * local). An Inf sample put Inf into the peak and was refused by the range
+	 * block above; a NaN is quieter: it leaves the peak comparisons cold and
+	 * poisons the sum-of-squares, so peak, RMS and every per-channel figure
+	 * would report confidently-wrong numbers derived from garbage. Same policy
+	 * as the range floors: leave the gain alone, say so loudly. */
+	if (_local_nonfinite) {
+		LOG_GENERAL_NC(N_("Slang audio analysis: a non-finite (NaN/Inf) audio sample was "
+				  "seen -- source or decode corruption, not a mix level; NOT "
+				  "applying auto-gain. Fix the source and re-run."));
+		_gain_applied_db = 0;
+		_peak_dbfs = std::numeric_limits<double>::quiet_NaN();
+		_refused_out_of_range = true;
+		set_progress(1);
+		set_state(FINISHED_OK);
+		return;
+	}
+
+	/* The ENERGY floor behind the peak floor (SLANG_SANE_RMS_MIN): a mix can
+	 * pass the -60 dBFS PEAK test and still be near silence -- digital black
+	 * with a few sparse clicks, a hum bucket on an otherwise empty bed, one
+	 * mis-mapped channel carrying nothing while the rest is empty. Peak
+	 * normalisation cannot tell that from quiet programme (the clicks set the
+	 * peak; the void between them does not exist to it); the mix's energy can,
+	 * and it says noise floor. Judged on the NATURAL mix (prior backed out), so
+	 * a film this job itself previously boosted is tested on its source, not on
+	 * our own amplification of its noise. Same treatment as the range floors:
+	 * refuse, leave the content gain alone. */
+	auto const natural_rms = slang_natural_overall_rms(
+		_local_channel_sumsq, static_cast<double>(_local_frames), prior);
+	if (natural_rms > 0 && natural_rms < SLANG_SANE_RMS_MIN) {
+		LOG_GENERAL(N_("Slang audio analysis: natural overall RMS {} dBFS is below the "
+			       "-70 dBFS energy floor -- near silence (sparse clicks or hum "
+			       "on a silent bed), not programme material; NOT applying "
+			       "auto-gain, which would ship that noise at the target level. "
+			       "Check the audio mapping and the source, then re-run."),
+			    20 * std::log10(natural_rms));
+		_peak_dbfs = 20 * std::log10(natural);
+		_gain_applied_db = 0;
+		_refused_near_silence = true;
+		set_progress(1);
+		set_state(FINISHED_OK);
+		return;
+	}
 	/* Re-check for audio content rather than trusting the sample taken at the
 	 * top of run(): the user can remove the last audio content while the replay
 	 * is going.  Film::slang_forget_auto_gain_if_no_audio() cancels us when that
@@ -678,11 +772,22 @@ SlangAudioAnalyseJob::mix_digest() const
 	 * returning the gain computed under the old policy, for good (the mix has
 	 * not changed, so nothing else in this key ever would). */
 	key += fmt::format("|target={:.4f}|maxboost={:.4f}", TARGET_PEAK_DBFS, MAX_BOOST_DB);
+	/* Algorithm version of the MEASUREMENT itself, beyond the terms above:
+	 * eng=2 is the 2026-11-04 revision -- finite +20 dB default cap, -60 dBFS
+	 * peak floor, -70 dBFS energy floor, non-finite guard. maxboost= above
+	 * already forces every film analysed under the infinite cap to re-analyse;
+	 * this term is the stamp for revisions that change the analysis WITHOUT
+	 * moving any term above (a floor added, a refusal added), so a stored gain
+	 * is never reinterpreted by a rule it was not measured under.  Bit depth is
+	 * deliberately NOT a term: the analysis measures the Player's float
+	 * samples before any quantisation, so 24-bit vs anything else cannot move
+	 * it. */
+	key += "|eng=2";
 	/* Schema version of the key itself.  Every term above is a property that
 	 * changes the mix or the policy; this one changes when the SET of terms
 	 * does (a term added, renamed or re-scaled), so a stored gain is never
 	 * reinterpreted under a key that would still happen to match. */
-	key += "|dgst=2";
+	key += "|dgst=3";
 	return key;
 }
 
@@ -700,11 +805,20 @@ SlangAudioAnalyseJob::status() const
 	} else if (_refused_out_of_range) {
 		/* Must not fall through to "already at target": the gain change is 0
 		 * because the measurement was rejected, not because the mix was right.
-		 * See the log line for which end of the range it fell off. */
+		 * See the log line for which end of the range it fell off.  (A
+		 * non-finite sample refusal lands here too, with a nan peak reading --
+		 * the log line says which of the three causes it was.) */
 		s += fmt::format(
 			_("; mix peaked at {:.1f} dB, outside the usable range -- no gain applied (see log)"),
 			_peak_dbfs
 			);
+	} else if (_refused_near_silence) {
+		/* Near silence PASSES the peak floors, so the wording above would be a
+		 * lie: the peak is in range, the mix's energy is not.  No number here
+		 * either -- the peak is fine and quoting it would invite "that's not
+		 * silence"; the RMS and the diagnosis are in the log line. */
+		s += _("; near silence: overall RMS below the -70 dBFS energy floor -- "
+		       "no gain applied (see log)");
 	} else if (!std::isfinite(_peak_dbfs)) {
 		s += _("; mix was silent, no gain applied");
 	} else if (_gain_applied_db == 0) {

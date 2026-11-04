@@ -85,22 +85,23 @@ public:
 	static constexpr double TARGET_PEAK_DBFS = -3.5;
 
 	/** Cap on how far a quiet mix gets boosted, in dB (mirrors
-	 *  audio_gpu.MAX_BOOST_DB). UNBOUNDED since 2026-07-25: the requirement
-	 *  for this pipeline is that the loudest DCP channel lands just under
-	 *  TARGET_PEAK_DBFS, so whatever boost that takes is applied and the
-	 *  measured peak always reaches the target.
+	 *  audio_gpu.MAX_BOOST_DB). +20 dB since 2026-11-04 (owner's review:
+	 *  "-3.5 dBFS auto-gain is too aggressive as an unconditional mastering
+	 *  policy"; "prioritize safer automatic gain"). Peak normalisation has no
+	 *  notion of dialogue level or crest factor: a mix 20 dB under target is
+	 *  a quiet-but-real master, a mix 40 dB under is a noise floor or an
+	 *  archiving accident, and both look identical to a peak normalizer -- so
+	 *  it stops at 20 and leaves genuinely quiet material audibly short of
+	 *  target rather than shipping its noise floor at programme level, past
+	 *  SMPTE RP 200 / ISO 2969 reference. The status string reports the
+	 *  capped-short landing explicitly (status()'s "boost capped" branch).
 	 *
-	 *  It was 6.0 until then, for a reason that has not gone away and is
-	 *  recorded here rather than deleted: peak normalisation has no notion of
-	 *  dialogue level or crest factor, so on a mix with real dynamic range a
-	 *  large boost raises everything -- including the noise floor -- and can
-	 *  push a dub-stage-levelled mix past SMPTE RP 200 / ISO 2969 reference
-	 *  level. Reaching the target peak was chosen over that bound
-	 *  deliberately. Anything that needs the old behaviour sets this back to a
-	 *  finite number: it is the single knob, and mix_digest() folds it in, so
-	 *  changing it re-runs the analysis on existing projects instead of
-	 *  leaving them on a stale gain. */
-	static constexpr double MAX_BOOST_DB = std::numeric_limits<double>::infinity();
+	 *  It was UNBOUNDED from 2026-07-25 to 2026-11-04 (and 6.0 before that);
+	 *  set it back to infinity for the old reach-everything behaviour. It is
+	 *  the single knob, and mix_digest() folds it in, so changing it re-runs
+	 *  the analysis on existing projects instead of leaving them on a stale
+	 *  gain. Reductions are never capped: a hot mix always comes down. */
+	static constexpr double MAX_BOOST_DB = 20.0;
 
 	/** @return gain applied to every audio content, in dB (0 = the mix was
 	 *  already exactly at the target, or silent). Valid after the job
@@ -158,8 +159,9 @@ public:
 	}
 
 	/** @return true if the job finished without producing a usable measurement:
-	 *  the natural peak fell outside the sane range and auto-gain was refused,
-	 *  or the audio content disappeared while the replay was running.
+	 *  the natural peak fell outside the sane range (or the mix's energy was
+	 *  near silence, or a non-finite sample was seen) and auto-gain was
+	 *  refused, or the audio content disappeared while the replay was running.
 	 *
 	 *  Both are FINISHED_OK -- nothing failed, the job simply declined to act --
 	 *  and both leave the film's stored per-channel stats untouched.  A caller
@@ -169,7 +171,7 @@ public:
 	 *  cross-checked", which was true of the server exchange and false of
 	 *  everything the user cares about. */
 	bool no_measurement() const {
-		return _refused_out_of_range || _content_went_away;
+		return _refused_out_of_range || _refused_near_silence || _content_went_away;
 	}
 
 private:
@@ -212,6 +214,18 @@ private:
 	 *  applied because the measurement is not usable, which status() has to say
 	 *  rather than reporting a 0 dB change as success. */
 	bool _refused_out_of_range = false;
+	/** A non-finite (NaN/Inf) sample was seen by the local accumulator. The
+	 *  server rejects such blocks outright (audio_gpu._reject_bad_samples);
+	 *  this flag extends the same policy to the local fallback path, so the
+	 *  run() refusal fires whichever side measured. */
+	bool _local_nonfinite = false;
+	/** The mix passed the peak floors but its overall NATURAL RMS fell below
+	 *  SLANG_SANE_RMS_MIN: near silence (sparse clicks or hum on a silent
+	 *  bed), not programme material.  Same contract as _refused_out_of_range
+	 *  -- no gain applied, FINISHED_OK, no_measurement() true -- but needs its
+	 *  own flag because the peak itself is IN range, so status() must not say
+	 *  "outside the usable range" about it. */
+	bool _refused_near_silence = false;
 	/** The audio content was removed while the replay was running, so the
 	 *  measurement describes a mix that no longer exists and was discarded. */
 	bool _content_went_away = false;

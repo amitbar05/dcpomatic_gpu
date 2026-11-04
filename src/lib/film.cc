@@ -738,6 +738,18 @@ Film::read_metadata(optional<boost::filesystem::path> path)
 		_audio_processor = 0;
 	}
 
+	/* The read path sets _audio_channels directly (above), bypassing
+	 * set_audio_channels' clamp; a film saved by an older build -- or
+	 * narrowed by hand -- can open below the floor of the processor this
+	 * same file restores, which would silently lose anything mapped past
+	 * the end of the buffer (the upmixer's mono leg). */
+	if (_audio_channels < minimum_audio_channels()) {
+		LOG_GENERAL(N_("Film: audio channels raised from {} to {} on load; the "
+			       "stored count was below the audio processor's output."),
+			    _audio_channels, minimum_audio_channels());
+		_audio_channels = minimum_audio_channels();
+	}
+
 	if (_audio_processor && !Config::instance()->show_experimental_audio_processors()) {
 		auto ap = AudioProcessor::visible();
 		if (find(ap.begin(), ap.end(), _audio_processor) == ap.end()) {
@@ -1448,9 +1460,39 @@ Film::set_video_frame_rate(int f, bool user_explicit)
 	}
 }
 
+int
+Film::minimum_audio_channels() const
+{
+	int min = 2;
+	if (_audio_processor) {
+		min = std::max(min, _audio_processor->out_channels());
+	}
+	if (contains_atmos_content()) {
+		min = std::max(min, 14);
+	}
+	if (min % 2 == 1) {
+		++min;
+	}
+	return min;
+}
+
+
 void
 Film::set_audio_channels(int c)
 {
+	/* Raise, never silently narrow below the processor/ATMOS floor: the
+	 * smart-centre upmixer's mono leg lives at channel index 2, so a
+	 * 2-channel film under that processor drops a centre-only mono source's
+	 * ENTIRE signal with no error anywhere.  Say it loudly when the floor
+	 * bites, so a narrowed count is corrected visibly rather than ignored. */
+	auto const floor = minimum_audio_channels();
+	if (c < floor) {
+		LOG_GENERAL(N_("Film: audio channels raised from {} to {}; below that the "
+			       "film's audio processor has no room for its output and "
+			       "mapped content would be silently lost."),
+			    c, floor);
+		c = floor;
+	}
 	FilmChangeSignaller ch(this, FilmProperty::AUDIO_CHANNELS);
 	_audio_channels = c;
 }
@@ -1519,10 +1561,7 @@ Film::set_audio_processor(AudioProcessor const * processor)
 		 * Doing the reset here (rather than ad-hoc in individual callers,
 		 * e.g. the GPU export menu item) means every caller -- the DCP audio
 		 * panel's processor dropdown included -- gets it for free. */
-		auto min_channels = processor->out_channels();
-		if (min_channels % 2 == 1) {
-			++min_channels;
-		}
+		auto min_channels = minimum_audio_channels();
 		if (_audio_channels < min_channels) {
 			_audio_channels = min_channels;
 		}

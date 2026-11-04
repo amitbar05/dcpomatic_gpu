@@ -165,10 +165,15 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 	float mono_side = 0.0f;
 	smart_center_gains(angle, &side, &centre, &mono_centre, &mono_side);
 	/* A film pinned to fewer channels than the mono leg's index has no leg to
-	 * read; the mono term then falls out and the stereo maths is untouched. */
+	 * read; the mono term then falls out and the stereo maths is untouched.
+	 * Film::set_audio_channels() and the read path now RAISE the film to the
+	 * processor's channel floor (Film::minimum_audio_channels, 2026-11-04:
+	 * "Do not allow the centre-only mono signal to disappear without
+	 * warning"), so this should not be reachable from a saved film any more;
+	 * the guard stays as defence in depth rather than an assumption that
+	 * every future caller clamps. */
 	auto const have_mono = in->channels() > MONO_INPUT;
-	/* L/R are read unconditionally below; a film pinned to 1 channel (metadata
-	 * can set that directly — Film::set_audio_channels does not clamp) has no
+	/* L/R are read unconditionally below; a film pinned to 1 channel has no
 	 * data()[1], and data() is a vector of exactly channels() pointers. */
 	auto const have_left = in->channels() > 0;
 	auto const have_right = in->channels() > 1;
@@ -196,8 +201,9 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 			 * mono leg's own index -- have_mono above is false, and no
 			 * mono content is present in the buffer to pass through at
 			 * any gain.  Routing mono into a film pinned below three
-			 * channels loses it; the answer to that is the channel
-			 * floor in Film::set_audio_processor(), not arithmetic on a
+			 * channels loses it; the answer to that is the channel floor
+			 * (Film::minimum_audio_channels, enforced by set_audio_channels
+			 * and the read path since 2026-11-04), not arithmetic on a
 			 * value that cannot be non-zero. */
 			if (N > 0) {
 				out->data()[0][i] = left;

@@ -573,6 +573,16 @@ private:
 #endif
 	void check_settings_consistency();
 	void maybe_set_container_and_resolution();
+	/** The least audio channel count the film's current state can carry: the
+	 *  audio processor's output floor (the smart-centre upmixer needs a
+	 *  discrete Centre slot at index 2 for its mono leg) and 14 for ATMOS
+	 *  content, evened up.  Mirrors DCPPanel::minimum_allowed_audio_channels(),
+	 *  which enforces the same rule in the UI; this is the model-level floor
+	 *  for the paths that bypass the panel -- the CLI's --channels flag and
+	 *  the film file's read path.  Below it, content mapped past the end of
+	 *  the buffer (a mono source on the upmixer's MONO_INPUT leg) has nowhere
+	 *  to arrive and is silently lost from the mix. */
+	int minimum_audio_channels() const;
 	void maybe_set_interop();
 	void set_dirty(bool dirty);
 	void write_ui_state() const;
