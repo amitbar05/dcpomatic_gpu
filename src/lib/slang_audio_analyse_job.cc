@@ -181,28 +181,6 @@ slang_peak_is_sane(double peak)
 	return peak >= SLANG_SANE_PEAK_MIN && peak <= SLANG_SANE_PEAK_MAX;
 }
 
-/* Overall (energy-summed across channels) NATURAL RMS from the local
- * accumulators. The local accumulators run unconditionally over every sample
- * the Player produced, so this is available whichever peak source was
- * trusted; sumsq reduction is last-ulp accurate and the floor below is a
- * 40 dB-wide gate, so ulps are irrelevant here. `prior` is backed out exactly
- * as finish_channel_stats() does for the per-channel figures, so the floor
- * tests the SOURCE, not the mix with slang's own previous gain still baked
- * in (the same natural-vs-measured distinction the peak floors make). */
-static double
-slang_natural_overall_rms(std::vector<double> const& sumsq, double frames,
-			  double prior_gain_db)
-{
-	if (sumsq.empty() || frames <= 0) {
-		return 0.0;
-	}
-	double total = 0;
-	for (auto s: sumsq) {
-		total += s;
-	}
-	return std::sqrt(total / frames) * std::pow(10.0, -prior_gain_db / 20.0);
-}
-
 /* The peak of the mix WITHOUT slang's own previously-applied gain.
  *
  * The Player replays the mix as it stands today, which already contains
@@ -251,6 +229,34 @@ slang_peaks_agree(double server_peak, double local_peak)
 }
 
 /* SLANG_PEAK_SOURCE_END */
+
+/* Overall (energy-summed across channels) NATURAL RMS from the local
+ * accumulators. The local accumulators run unconditionally over every sample
+ * the Player produced, so this is available whichever peak source was
+ * trusted; sumsq reduction is last-ulp accurate and the floor above is a
+ * 40 dB-wide gate, so ulps are irrelevant here. `prior` is backed out exactly
+ * as finish_channel_stats() does for the per-channel figures, so the floor
+ * tests the SOURCE, not the mix with slang's own previous gain still baked
+ * in (the same natural-vs-measured distinction the peak floors make).
+ *
+ * Kept OUTSIDE the SLANG_PEAK_SOURCE block on purpose: that block is sliced
+ * out and compiled standalone with -Werror=unused-function, so it may only
+ * hold functions its test executes; this helper belongs to the energy floor,
+ * not to peak-source selection, and is executed (against the Python engine,
+ * on identical inputs) by tests/test_cross_language_conformance.py. */
+static double
+slang_natural_overall_rms(std::vector<double> const& sumsq, double frames,
+			  double prior_gain_db)
+{
+	if (sumsq.empty() || frames <= 0) {
+		return 0.0;
+	}
+	double total = 0;
+	for (auto s: sumsq) {
+		total += s;
+	}
+	return std::sqrt(total / frames) * std::pow(10.0, -prior_gain_db / 20.0);
+}
 
 #if BOOST_VERSION >= 106100
 using namespace boost::placeholders;
