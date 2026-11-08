@@ -430,6 +430,7 @@ public:
 		 * state this screen opens in. */
 		_simple_panel->NewProject.connect(boost::bind(&DOMFrame::file_new, this));
 		_simple_panel->NewFilm.connect(boost::bind(&DOMFrame::simple_new_film, this, _1));
+		_simple_panel->OpenFilm.connect(boost::bind(&DOMFrame::simple_open_film, this, _1));
 		_simple_panel->MakeDCP.connect(boost::bind(&DOMFrame::jobs_make_dcp_gpu_with_options, this, false));
 
 		auto frame_sizer = new wxBoxSizer(wxVERTICAL);
@@ -1030,6 +1031,19 @@ private:
 		} catch (std::exception& e) {
 			error_dialog(this, _("Could not create a folder to store the project."), std_to_wx(e.what()));
 		}
+	}
+
+	/** Open an existing project for the simplified panel (the "Open the
+	 *  existing project" answer of ensure_film's already-a-project dialog).
+	 *  This is load_film(), not new_film(): new_film would write a fresh
+	 *  metadata.xml over the one being opened. */
+	void simple_open_film(boost::filesystem::path path)
+	{
+		if (!maybe_save_then_delete_film<FilmChangedClosingDialog>()) {
+			return;
+		}
+
+		load_film(path);
 	}
 
 	void jobs_make_dcp_gpu()

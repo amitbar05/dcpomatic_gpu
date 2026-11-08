@@ -121,6 +121,82 @@ is_subtitle_path(boost::filesystem::path const& path)
 }
 
 
+/** What the user wants done about a chosen folder that already holds a
+ *  project (ensure_film's already-a-project dialog). */
+enum class ExistingProject {
+	LOAD,          ///< open the existing project as it stands
+	RESTART,       ///< erase the project's own data and start the folder over
+	PICK_ANOTHER,  ///< back to the folder picker
+	CANCEL         ///< abandon the add entirely
+};
+
+
+static ExistingProject
+ask_existing_project(wxWindow* parent)
+{
+	wxDialog dialog(parent, wxID_ANY, _("Project already exists"));
+	auto sizer = new wxBoxSizer(wxVERTICAL);
+
+	auto text = new wxStaticText(
+		&dialog, wxID_ANY,
+		_("There is already a project in that folder.  You can open it as it "
+		  "stands, erase it and start this project again from scratch, or "
+		  "choose a different folder."));
+	text->Wrap(440);
+	sizer->Add(text, 0, wxALL, MARGIN);
+
+	struct Answer {
+		wxStandardID id;
+		char const* label;
+		ExistingProject choice;
+	};
+
+	Answer const answers[] = {
+		{ wxID_OK,     N_("Open the existing project"),  ExistingProject::LOAD         },
+		{ wxID_NO,     N_("Erase it and start over"),    ExistingProject::RESTART      },
+		{ wxID_CANCEL, N_("Choose a different folder"),  ExistingProject::PICK_ANOTHER },
+	};
+
+	for (auto const& a: answers) {
+		auto button = new wxButton(&dialog, a.id, _(a.label));
+		sizer->Add(button, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, MARGIN / 2);
+	}
+
+	dynamic_cast<wxButton*>(dialog.FindWindow(wxID_OK))->SetDefault();
+
+	dialog.SetSizer(sizer);
+	sizer->Fit(&dialog);
+	dialog.CentreOnParent();
+
+	auto const r = dialog.ShowModal();
+	for (auto const& a: answers) {
+		if (r == a.id) {
+			return a.choice;
+		}
+	}
+	/* Closed from the title bar / Escape: back to the picker, from which the
+	 * user can still cancel the add. */
+	return ExistingProject::PICK_ANOTHER;
+}
+
+
+/** Remove the files and folders that a project in @p dir owns, so the folder
+ *  can start over as a new project.  Everything else in there -- unrelated
+ *  files, a previously-made DCP -- is deliberately left alone: a re-export
+ *  into an existing DCP folder is the overwrite prompt's job, not this one's.
+ */
+static void
+erase_project_data(boost::filesystem::path const& dir)
+{
+	boost::system::error_code ec;
+	boost::filesystem::remove(dir / "metadata.xml", ec);
+	boost::filesystem::remove(dir / "log", ec);
+	boost::filesystem::remove_all(dir / "analysis", ec);
+	boost::filesystem::remove_all(dir / "hints", ec);
+	boost::filesystem::remove_all(dir / "assets", ec);
+}
+
+
 /** The same list as a wxFileDialog wildcard fragment ("*.srt;*.ssa;..."). */
 static wxString
 subtitle_wildcard()
@@ -1837,27 +1913,54 @@ SlangSimplePanel::ensure_film(boost::filesystem::path const& first_content, bool
 			stem = "DCP";
 		}
 
-		/* The same dialog and the same remembered start folder as the output
-		 * card's "Choose...", so where the user keeps DCPs is learned once. */
-		DirDialog dialog(this, _("Choose output folder for the DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
-		if (!dialog.show() || dialog.path().empty()) {
-			return false;
+		for (;;) {
+			/* The same dialog and the same remembered start folder as the output
+			 * card's "Choose...", so where the user keeps DCPs is learned once. */
+			DirDialog dialog(this, _("Choose output folder for the DCP"), wxDD_DEFAULT_STYLE, "SlangSimpleOutput");
+			if (!dialog.show() || dialog.path().empty()) {
+				return false;
+			}
+
+			auto const chosen = dcp::filesystem::weakly_canonical(dialog.path());
+
+			if (dcp::filesystem::exists(chosen / "metadata.xml")) {
+				/* The folder already holds a project -- perhaps analysed but not
+				 * yet exported (the analysis is written as soon as content
+				 * lands).  Refusing flat out threw away that work; ask instead. */
+				switch (ask_existing_project(this)) {
+					case ExistingProject::LOAD:
+						/* Resume it as it stands: content, gains, measured
+						 * levels and the stored analysis all come back, and
+						 * add_paths() skips its add when the film already
+						 * carries the dropped file. */
+						OpenFilm(chosen);
+						return static_cast<bool>(_film);
+					case ExistingProject::RESTART:
+						/* Erase this project's own data and start the same
+						 * folder over -- the state a brand-new project in this
+						 * folder would have.  Anything else in there (a
+						 * previously-made DCP, unrelated files) is left alone;
+						 * a re-export into an existing DCP folder is the
+						 * overwrite prompt's job, not this one's. */
+						erase_project_data(chosen);
+						NewFilm(chosen);
+						return static_cast<bool>(_film);
+					case ExistingProject::PICK_ANOTHER:
+						continue;
+					case ExistingProject::CANCEL:
+						return false;
+				}
+			}
+
+			auto const target = project_folder_for(chosen, stem);
+			if (!target) {
+				error_dialog(this, _("Could not find a free folder name for the new project."));
+				return false;
+			}
+
+			NewFilm(*target);
+			return static_cast<bool>(_film);
 		}
-
-		auto const chosen = dcp::filesystem::weakly_canonical(dialog.path());
-
-		if (dcp::filesystem::exists(chosen / "metadata.xml")) {
-			error_dialog(this, _("There is already a project in that folder.  Choose an empty folder instead."));
-			return false;
-		}
-
-		auto const target = project_folder_for(chosen, stem);
-		if (!target) {
-			error_dialog(this, _("Could not find a free folder name for the new project."));
-			return false;
-		}
-
-		NewFilm(*target);
 	} catch (std::exception& e) {
 		/* Reading the chosen folder can fail -- an unreadable share, a dead
 		 * NFS mount.  Uncaught, that reaches wxApp::OnExceptionInMainLoop, which
@@ -1913,6 +2016,22 @@ SlangSimplePanel::add_paths(vector<boost::filesystem::path> paths, bool as_subti
 	}
 
 	if (!ensure_film(paths.front(), as_subtitles)) {
+		return;
+	}
+
+	/* ensure_film() may have OPENED an existing project (the "Open the existing
+	 * project" answer): if that project already carries the file that was just
+	 * dropped, adding it again would duplicate it. */
+	bool already_present = false;
+	for (auto c: _film->content()) {
+		for (auto const& p: c->paths()) {
+			if (p == paths.front()) {
+				already_present = true;
+				break;
+			}
+		}
+	}
+	if (already_present) {
 		return;
 	}
 

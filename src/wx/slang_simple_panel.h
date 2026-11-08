@@ -101,6 +101,10 @@ public:
 	/** Asks the host to create a film in this directory and hand it back via
 	 *  set_film(); the panel needs a film before it can hold any content. */
 	boost::signals2::signal<void (boost::filesystem::path)> NewFilm;
+	/** Asks the host to OPEN an existing project from this directory (its
+	 *  metadata.xml) and hand it back via set_film() -- the "Open the existing
+	 *  project" answer of the already-a-project dialog in ensure_film(). */
+	boost::signals2::signal<void (boost::filesystem::path)> OpenFilm;
 	/** The user pressed "Create DCP". */
 	boost::signals2::signal<void ()> MakeDCP;
 
