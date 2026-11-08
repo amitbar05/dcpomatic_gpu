@@ -146,17 +146,26 @@ Hints::check_upmixers()
 		if (angle > 0) {
 			auto const clamped = std::min(90, std::max(0, angle));
 			auto const pct = lround((1 - cos(clamped * M_PI / 180.0)) * 100);
-			hint(variant::insert_dcpomatic(
-					fmt::format(
-						_("You are using {}'s \"Smart centre\" processor.  At its current setting it moves about {}% of "
-						  "the part of your mix that is common to left and right into the centre channel; left and right "
-						  "keep everything else, including the stereo difference, so they still carry your stereo image.  "
-						  "(A mono source is spread across the three front channels the same way.)  You should listen to "
-						  "the resulting DCP to make sure it still sounds good."),
-						pct
-					)
-				)
-			    );
+			/* One fmt placeholder per format call: insert_dcpomatic() runs
+			 * fmt::format with exactly the product name, so its string must
+			 * carry only the one {}; the percentage is substituted in its own
+			 * translated sentence and the fragments are joined (trying to do
+			 * both substitutions in one string threw "argument not found" out
+			 * of the hints dialog). */
+			auto const moved = fmt::format(
+				_("At its current setting it moves about {}% of the part of "
+				  "your mix that is common to left and right into the centre "
+				  "channel; left and right keep everything else, including "
+				  "the stereo difference, so they still carry your stereo "
+				  "image.  (A mono source is spread across the three front "
+				  "channels the same way.)"),
+				pct
+				);
+			hint(
+				variant::insert_dcpomatic(_("You are using {}'s \"Smart centre\" processor."))
+				+ "  " + moved
+				+ "  " + _("You should listen to the resulting DCP to make sure it still sounds good.")
+				);
 		}
 #else
 		hint(variant::insert_dcpomatic(
