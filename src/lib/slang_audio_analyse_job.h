@@ -174,14 +174,25 @@ public:
 		return _refused_out_of_range || _refused_near_silence || _content_went_away;
 	}
 
-private:
-	void analyse(std::shared_ptr<const AudioBuffers> buffers, dcpomatic::DCPTime time);
-	void flush_audio_batch();
 	/** Stable key of the *natural* mix (content digests + user gains +
 	 *  processor + channel count + rate), independent of the auto-gain's own
 	 *  contribution — a matching key means nothing relevant changed, so the
-	 *  audio replay can be skipped. */
-	std::string mix_digest() const;
+	 *  audio replay can be skipped.  Static (it reads only the film and the
+	 *  Slang config) and public so the export path can test it WITHOUT
+	 *  constructing a throwaway job. */
+	static std::string mix_digest(std::shared_ptr<const Film> film);
+
+	/** @return true if run() would short-circuit on the mix digest: the film
+	 *  has audio, a digest is stored, and the current mix still hashes to it.
+	 *  The GPU-export path uses this to skip scheduling the analysis job
+	 *  entirely (rather than scheduling one that finishes in microseconds but
+	 *  still flashes an "Analysing audio" row into the export window) when
+	 *  the content-add-time analysis already levelled this exact mix. */
+	static bool digest_is_current(std::shared_ptr<const Film> film);
+
+private:
+	void analyse(std::shared_ptr<const AudioBuffers> buffers, dcpomatic::DCPTime time);
+	void flush_audio_batch();
 
 	/** Pick the per-channel stats source (GPU vs local) and convert to the
 	 *  NATURAL, linear per-channel peak/RMS reported by channel_peak()/

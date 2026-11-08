@@ -1291,8 +1291,27 @@ private:
 		 * JobManager's own scheduler thread. */
 		shared_ptr<SlangAudioAnalyseJob> gain_job;
 		if (slang.auto_gain && any_audio) {
-			gain_job = std::make_shared<SlangAudioAnalyseJob>(film);
-			JobManager::instance()->add(gain_job);
+			/* The content-add-time analysis may still be running (a film added
+			 * moments ago): WAIT for that one rather than scheduling a
+			 * duplicate.  A second job cannot take the digest short-circuit
+			 * (the first has not stored its digest yet) and would replay the
+			 * whole mix again — a second "Analysing audio" pass the user has
+			 * already sat through, racing the first for the GPU. */
+			if (auto in_flight = film->running_slang_audio_gain_job()) {
+				if (!in_flight->finished()) {
+					gain_job = in_flight;
+				}
+			}
+			/* ...and when the stored analysis already describes this exact mix
+			 * (an unchanged re-export), skip scheduling entirely: the job's own
+			 * digest short-circuit would finish it in microseconds, but it
+			 * would still flash an "Analysing audio" row into the export
+			 * window.  Nothing has changed the mix since it was measured, so
+			 * there is nothing to measure. */
+			if (!gain_job && !SlangAudioAnalyseJob::digest_is_current(film)) {
+				gain_job = std::make_shared<SlangAudioAnalyseJob>(film);
+				JobManager::instance()->add(gain_job);
+			}
 		}
 
 		/* Persist the enable flag (mirrors the switch in Preferences → GPU

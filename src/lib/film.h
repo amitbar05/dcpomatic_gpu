@@ -325,6 +325,15 @@ public:
 	 *  simplified interface does this when it selects the smart-centre upmix),
 	 *  which supersedes any in-flight run rather than racing it. */
 	void maybe_analyse_audio_gain();
+	/** The content-add-time gain job while it still exists (finished or not —
+	 *  the caller checks), so the GPU-export path can WAIT for it instead of
+	 *  scheduling a duplicate: a second job cannot take the digest
+	 *  short-circuit (the first has not stored its digest yet) and would
+	 *  replay the whole mix a second time, showing the user an "Analysing
+	 *  audio" pass they have already sat through. */
+	std::shared_ptr<SlangAudioAnalyseJob> running_slang_audio_gain_job() const {
+		return _slang_audio_gain_job.lock();
+	}
 #endif
 
 	bool three_d() const {

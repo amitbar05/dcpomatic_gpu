@@ -494,7 +494,7 @@ SlangAudioAnalyseJob::run()
 	 * — skip the whole (expensive) audio replay. Guarded on a prior run having
 	 * happened (slang_auto_gain_db != 0 OR a stored digest), so the first-ever
 	 * analysis always runs. */
-	auto const digest = mix_digest();
+	auto const digest = mix_digest(_film);
 	if (has_any_audio && !_film->slang_audio_digest().empty()
 	    && digest == _film->slang_audio_digest()) {
 		_cache_hit = true;
@@ -727,11 +727,11 @@ SlangAudioAnalyseJob::finish_channel_stats(double prior)
 
 
 string
-SlangAudioAnalyseJob::mix_digest() const
+SlangAudioAnalyseJob::mix_digest(shared_ptr<const Film> film)
 {
-	double const prior = _film->slang_auto_gain_db();
+	double const prior = film->slang_auto_gain_db();
 	string key;
-	for (auto c: _film->content()) {
+	for (auto c: film->content()) {
 		if (c->audio) {
 			/* user gain = total gain minus slang's own (uniform) contribution,
 			 * so the key is stable across auto-gain re-normalisations. */
@@ -752,14 +752,14 @@ SlangAudioAnalyseJob::mix_digest() const
 					   c->audio->fade_in().get(),
 					   c->audio->fade_out().get(),
 					   c->audio->delay(),
-					   c->active_video_frame_rate(_film),
+					   c->active_video_frame_rate(film),
 					   c->audio->mapping().digest());
 		}
 	}
-	auto proc = _film->audio_processor();
+	auto proc = film->audio_processor();
 	key += fmt::format("|proc={}|ch={}|rate={}",
 			   proc ? proc->id() : string("none"),
-			   _film->audio_channels(), _film->audio_frame_rate());
+			   film->audio_channels(), film->audio_frame_rate());
 	/* The smart-centre ANGLE is config, not film state: the processor reads it
 	 * at run time, so nothing above changes when the user picks Off/Soft/Hard
 	 * in the Sound card -- but the mix this job measures (and so its peak and
@@ -795,6 +795,28 @@ SlangAudioAnalyseJob::mix_digest() const
 	 * reinterpreted under a key that would still happen to match. */
 	key += "|dgst=3";
 	return key;
+}
+
+
+bool
+SlangAudioAnalyseJob::digest_is_current(shared_ptr<const Film> film)
+{
+	/* The same three conditions run() tests before its replay: audio to
+	 * measure, a stored digest to compare against, and equality.  Mirroring
+	 * run() here (rather than just the digest compare) is what makes the
+	 * export path's skip decide exactly what the job would have decided. */
+	bool has_any_audio = false;
+	for (auto c: film->content()) {
+		if (c->audio) {
+			has_any_audio = true;
+			break;
+		}
+	}
+	if (!has_any_audio) {
+		return false;
+	}
+	auto const digest = mix_digest(film);
+	return !film->slang_audio_digest().empty() && digest == film->slang_audio_digest();
 }
 
 
