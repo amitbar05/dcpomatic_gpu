@@ -52,7 +52,6 @@ LIBDCP_ENABLE_WARNINGS
 #ifdef __WXGTK__
 #include <X11/Xlib.h>
 #endif
-#include <iostream>
 
 
 using std::exception;
@@ -71,6 +70,9 @@ enum {
 };
 
 
+static boost::signals2::signal<void ()> Changed;
+
+
 class AssetPanel : public wxPanel
 {
 public:
@@ -81,6 +83,10 @@ public:
 		auto sizer = new wxGridBagSizer(DCPOMATIC_SIZER_X_GAP, DCPOMATIC_SIZER_Y_GAP);
 
 		int r = 0;
+
+		add_label_to_sizer(sizer, this, _("ID"), true, wxGBPosition(r, 0));
+		add_label_to_sizer(sizer, this, std_to_wx(asset->id()), false, wxGBPosition(r, 1));
+		++r;
 
 		add_label_to_sizer(sizer, this, _("Annotation text"), true, wxGBPosition(r, 0));
 		_annotation_text = new wxTextCtrl(this, wxID_ANY, std_to_wx(asset->annotation_text().get_value_or("")), wxDefaultPosition, wxSize(600, -1));
@@ -123,22 +129,31 @@ private:
 	void annotation_text_changed()
 	{
 		_asset->set_annotation_text(wx_to_std(_annotation_text->GetValue()));
+		Changed();
 	}
 
 	void entry_point_changed()
 	{
 		_asset->set_entry_point(_entry_point->GetValue());
-		auto const fixed_duration = std::min(_asset->intrinsic_duration() - _asset->entry_point().get_value_or(0LL), _asset->duration().get_value_or(_asset->intrinsic_duration()));
+		auto const fixed_duration = std::min(
+			_asset->intrinsic_duration() - _asset->entry_point().get_value_or(0LL),
+			_asset->duration().get_value_or(_asset->intrinsic_duration())
+		);
 		_duration->SetValue(fixed_duration);
 		_asset->set_duration(fixed_duration);
+		Changed();
 	}
 
 	void duration_changed()
 	{
 		_asset->set_duration(_duration->GetValue());
-		auto const fixed_entry_point = std::min(_asset->intrinsic_duration() - _asset->duration().get_value_or(_asset->intrinsic_duration()), _asset->entry_point().get_value_or(0LL));
+		auto const fixed_entry_point = std::min(
+			_asset->intrinsic_duration() - _asset->duration().get_value_or(_asset->intrinsic_duration()),
+			_asset->entry_point().get_value_or(0LL)
+		);
 		_entry_point->SetValue(fixed_entry_point);
 		_asset->set_entry_point(fixed_entry_point);
+		Changed();
 	}
 
 	wxTextCtrl* _annotation_text = nullptr;
@@ -156,7 +171,7 @@ public:
 	{
 		_sizer = new wxBoxSizer(wxVERTICAL);
 		_notebook = new wxNotebook(this, wxID_ANY);
-		_sizer->Add(_notebook, wxEXPAND | wxALL, 1, DCPOMATIC_DIALOG_BORDER);
+		_sizer->Add(_notebook, 1, wxEXPAND | wxALL, DCPOMATIC_DIALOG_BORDER);
 		SetSizerAndFit(_sizer);
 	}
 
@@ -193,9 +208,10 @@ private:
 class CPLPanel : public wxPanel
 {
 public:
-	CPLPanel(wxWindow* parent, shared_ptr<dcp::CPL> cpl)
+	CPLPanel(wxWindow* parent, shared_ptr<dcp::CPL> cpl, vector<shared_ptr<dcp::PKL>> pkls)
 		: wxPanel(parent, wxID_ANY)
 		, _cpl(cpl)
+		, _pkls(pkls)
 	{
 		auto sizer = new wxGridBagSizer(DCPOMATIC_SIZER_X_GAP, DCPOMATIC_SIZER_Y_GAP);
 
@@ -238,6 +254,10 @@ public:
 			EditableListButton::EDIT
 		);
 		sizer->Add(_reels, wxGBPosition(r, 1), wxDefaultSpan, wxEXPAND);
+		++r;
+
+		_copy_annotation_texts_to_pkls = new Button(this, _("Copy annotation texts to PKLs"));
+		sizer->Add(_copy_annotation_texts_to_pkls, wxGBPosition(r, 1));
 
 		auto space = new wxBoxSizer(wxVERTICAL);
 		space->Add(sizer, 1, wxEXPAND | wxALL, DCPOMATIC_DIALOG_BORDER);
@@ -247,44 +267,136 @@ public:
 		_issuer->Bind(wxEVT_TEXT, boost::bind(&CPLPanel::issuer_changed, this));
 		_creator->Bind(wxEVT_TEXT, boost::bind(&CPLPanel::creator_changed, this));
 		_content_title_text->Bind(wxEVT_TEXT, boost::bind(&CPLPanel::content_title_text_changed, this));
+		_copy_annotation_texts_to_pkls->bind(&CPLPanel::copy_annotation_texts_to_pkls_clicked, this);
+
+		Changed.connect(boost::bind(&CPLPanel::dcp_changed, this));
 	}
 
 private:
 	void annotation_text_changed()
 	{
 		_cpl->set_annotation_text(wx_to_std(_annotation_text->GetValue()));
+		Changed();
 	}
 
 	void issuer_changed()
 	{
 		_cpl->set_issuer(wx_to_std(_issuer->GetValue()));
+		Changed();
 	}
 
 	void creator_changed()
 	{
 		_cpl->set_creator(wx_to_std(_creator->GetValue()));
+		Changed();
 	}
 
 	void content_title_text_changed()
 	{
 		_cpl->set_content_title_text(wx_to_std(_content_title_text->GetValue()));
+		Changed();
+	}
+
+	void copy_annotation_texts_to_pkls_clicked()
+	{
+		for (auto cpl_asset: _cpl->reel_file_assets()) {
+			for (auto pkl: _pkls) {
+				auto pkl_assets = pkl->assets();
+				auto pkl_asset = find_if(pkl_assets.begin(), pkl_assets.end(), [cpl_asset](shared_ptr<dcp::PKL::Asset> asset) {
+					return asset->id() == cpl_asset->id();
+				});
+				if (pkl_asset != pkl_assets.end()) {
+					(*pkl_asset)->set_annotation_text(cpl_asset->annotation_text());
+					Changed();
+				}
+			}
+		}
+	}
+
+	void dcp_changed()
+	{
+		checked_set(_annotation_text, _cpl->annotation_text().get_value_or(""));
 	}
 
 	std::shared_ptr<dcp::CPL> _cpl;
+	vector<shared_ptr<dcp::PKL>> _pkls;
 	wxTextCtrl* _annotation_text = nullptr;
 	wxTextCtrl* _issuer = nullptr;
 	wxTextCtrl* _creator = nullptr;
 	wxTextCtrl* _content_title_text = nullptr;
 	EditableList<shared_ptr<dcp::Reel>>* _reels;
+	Button* _copy_annotation_texts_to_pkls = nullptr;
+};
+
+
+class PKLAssetEditor : public wxDialog
+{
+public:
+	PKLAssetEditor(wxWindow* parent)
+		: wxDialog(parent, wxID_ANY, _("Edit asset"))
+	{
+		_sizer = new wxBoxSizer(wxVERTICAL);
+
+		_grid = new wxGridBagSizer(DCPOMATIC_SIZER_X_GAP, DCPOMATIC_SIZER_Y_GAP);
+		int r = 0;
+
+		add_label_to_sizer(_grid, this, _("ID"), true, wxGBPosition(r, 0));
+		_id = add_label_to_sizer(_grid, this, wxString{}, false, wxGBPosition(r, 1));
+		++r;
+
+		add_label_to_sizer(_grid, this, _("Annotation text"), true, wxGBPosition(r, 0));
+		_annotation_text = new wxTextCtrl(this, wxID_ANY, wxString{}, wxDefaultPosition, wxSize(600, -1));
+		_grid->Add(_annotation_text, wxGBPosition(r, 1), wxDefaultSpan, wxEXPAND);
+		++r;
+
+		_sizer->Add(_grid, 1, wxEXPAND | wxALL, DCPOMATIC_DIALOG_BORDER);
+		SetSizerAndFit(_sizer);
+		_sizer->SetSizeHints(this);
+
+		_annotation_text->Bind(wxEVT_TEXT, boost::bind(&PKLAssetEditor::annotation_text_changed, this));
+	}
+
+	vector<shared_ptr<dcp::PKL::Asset>> get() {
+		return { _asset };
+	}
+
+	void set(shared_ptr<dcp::PKL::Asset> asset)
+	{
+		_asset = asset;
+
+		_id->SetLabel(std_to_wx(_asset->id()));
+		_annotation_text->SetValue(std_to_wx(asset->annotation_text().get_value_or("")));
+
+		_grid->Layout();
+		_sizer->Layout();
+		_sizer->SetSizeHints(this);
+	}
+
+private:
+	void annotation_text_changed()
+	{
+		auto const new_text = wx_to_std(_annotation_text->GetValue());
+		if (new_text != _asset->annotation_text()) {
+			_asset->set_annotation_text(new_text);
+			Changed();
+		}
+	}
+
+	wxSizer* _sizer = nullptr;
+	wxGridBagSizer* _grid = nullptr;
+	shared_ptr<dcp::PKL::Asset> _asset;
+	wxStaticText* _id;
+	wxTextCtrl* _annotation_text;
 };
 
 
 class PKLPanel : public wxPanel
 {
 public:
-	PKLPanel(wxWindow* parent, shared_ptr<dcp::PKL> pkl)
+	PKLPanel(wxWindow* parent, shared_ptr<dcp::PKL> pkl, vector<shared_ptr<dcp::CPL>> cpls)
 		: wxPanel(parent, wxID_ANY)
 		, _pkl(pkl)
+		, _cpls(cpls)
 	{
 		auto sizer = new wxGridBagSizer(DCPOMATIC_SIZER_X_GAP, DCPOMATIC_SIZER_Y_GAP);
 
@@ -309,31 +421,110 @@ public:
 		space->Add(sizer, 1, wxEXPAND | wxALL, DCPOMATIC_DIALOG_BORDER);
 		SetSizerAndFit(space);
 
+		add_label_to_sizer(sizer, this, _("Assets"), true, wxGBPosition(r, 0));
+		_assets = new EditableList<shared_ptr<dcp::PKL::Asset>>(
+			this,
+			{ EditableListColumn(_("ID"), 600, true) },
+			[this]() { return _pkl->assets(); },
+			[](vector<shared_ptr<dcp::PKL::Asset>>) {},
+			EditableList<shared_ptr<dcp::PKL::Asset>>::add_with_dialog<PKLAssetEditor>,
+			EditableList<shared_ptr<dcp::PKL::Asset>>::edit_with_dialog<PKLAssetEditor>,
+			[this](shared_ptr<dcp::PKL::Asset> asset, int) {
+				wxString use;
+				for (auto cpl: _cpls) {
+					if (cpl->id() == asset->id()) {
+						use = _("CPL");
+					}
+					int index = 1;
+					for (auto reel: cpl->reels()) {
+						if (reel->main_picture() && reel->main_picture()->id() == asset->id()) {
+							use = wxString::Format(_("Reel %d picture"), index);
+						} else if (reel->main_sound() && reel->main_sound()->id() == asset->id()) {
+							use = wxString::Format(_("Reel %d sound"), index);
+						} else if (reel->main_subtitle() && reel->main_subtitle()->id() == asset->id()) {
+							use = wxString::Format(_("Reel %d subtitle"), index);
+						} else if (reel->main_caption() && reel->main_caption()->id() == asset->id()) {
+							use = wxString::Format(_("Reel %d caption"), index);
+						} else {
+							for (auto sub: reel->closed_subtitles()) {
+								if (sub->id() == asset->id()) {
+									use = wxString::Format(_("Reel %d closed subtitle"), index);
+								}
+							}
+							for (auto sub: reel->closed_captions()) {
+								if (sub->id() == asset->id()) {
+									use = wxString::Format(_("Reel %d closed caption"), index);
+								}
+							}
+						}
+						++index;
+					}
+				}
+				if (!use.IsEmpty()) {
+					return fmt::format("{} ({})", asset->id(), wx_to_std(use));
+				} else {
+					return asset->id();
+				}
+			},
+			EditableListTitle::INVISIBLE,
+			EditableListButton::EDIT
+		);
+		sizer->Add(_assets, wxGBPosition(r, 1), wxDefaultSpan, wxEXPAND);
+		++r;
+
+		_copy_annotation_texts_to_cpls = new Button(this, _("Copy annotation texts to CPLs"));
+		sizer->Add(_copy_annotation_texts_to_cpls, wxGBPosition(r, 1));
+
 		_annotation_text->Bind(wxEVT_TEXT, boost::bind(&PKLPanel::annotation_text_changed, this));
 		_issuer->Bind(wxEVT_TEXT, boost::bind(&PKLPanel::issuer_changed, this));
 		_creator->Bind(wxEVT_TEXT, boost::bind(&PKLPanel::creator_changed, this));
+		_copy_annotation_texts_to_cpls->bind(&PKLPanel::copy_annotation_texts_to_cpls_clicked, this);
 	}
 
 private:
 	void annotation_text_changed()
 	{
 		_pkl->set_annotation_text(wx_to_std(_annotation_text->GetValue()));
+		Changed();
 	}
 
 	void issuer_changed()
 	{
 		_pkl->set_issuer(wx_to_std(_issuer->GetValue()));
+		Changed();
 	}
 
 	void creator_changed()
 	{
 		_pkl->set_creator(wx_to_std(_creator->GetValue()));
+		Changed();
+	}
+
+	void copy_annotation_texts_to_cpls_clicked()
+	{
+		for (auto pkl_asset: _pkl->assets()) {
+			for (auto cpl: _cpls) {
+				auto cpl_assets = cpl->reel_file_assets();
+				auto cpl_asset = find_if(cpl_assets.begin(), cpl_assets.end(), [pkl_asset](shared_ptr<dcp::ReelFileAsset> asset) {
+					return asset->id() == pkl_asset->id();
+				});
+				if (cpl_asset != cpl_assets.end()) {
+					(*cpl_asset)->set_annotation_text(pkl_asset->annotation_text());
+					Changed();
+				} else if (cpl->id() == pkl_asset->id()) {
+					cpl->set_annotation_text(pkl_asset->annotation_text());
+				}
+			}
+		}
 	}
 
 	shared_ptr<dcp::PKL> _pkl;
+	vector<shared_ptr<dcp::CPL>> _cpls;
 	wxTextCtrl* _annotation_text = nullptr;
 	wxTextCtrl* _issuer = nullptr;
 	wxTextCtrl* _creator = nullptr;
+	EditableList<shared_ptr<dcp::PKL::Asset>>* _assets;
+	Button* _copy_annotation_texts_to_cpls;
 };
 
 
@@ -355,7 +546,7 @@ public:
 class DOMFrame : public wxFrame
 {
 public:
-	DOMFrame ()
+	DOMFrame()
 		: wxFrame(nullptr, -1, variant::wx::dcpomatic_editor())
 		, _main_sizer(new wxBoxSizer(wxVERTICAL))
 	{
@@ -393,9 +584,11 @@ public:
 
 		sizer->Add(_notebook, 1, wxEXPAND);
 		_overall_panel->SetSizerAndFit(sizer);
+
+		Changed.connect(boost::bind(&DOMFrame::changed, this));
 	}
 
-	void load_dcp (boost::filesystem::path path)
+	void load_dcp(boost::filesystem::path path)
 	{
 		try {
 			_dcp = dcp::DCP(path);
@@ -407,11 +600,20 @@ public:
 
 		_notebook->DeleteAllPages();
 		for (auto cpl: _dcp->cpls()) {
-			_notebook->AddPage(new CPLPanel(_notebook, cpl), wxString::Format(_("CPL: %s"), std_to_wx(cpl->annotation_text().get_value_or(cpl->id()))));
+			_notebook->AddPage(
+				new CPLPanel(_notebook, cpl, _dcp->pkls()),
+				wxString::Format(_("CPL: %s"), std_to_wx(cpl->annotation_text().get_value_or(cpl->id())))
+			);
 		}
 		for (auto pkl: _dcp->pkls()) {
-			_notebook->AddPage(new PKLPanel(_notebook, pkl), wxString::Format(_("PKL: %s"), std_to_wx(pkl->annotation_text().get_value_or(pkl->id()))));
+			_notebook->AddPage(
+				new PKLPanel(_notebook, pkl, _dcp->cpls()),
+				wxString::Format(_("PKL: %s"), std_to_wx(pkl->annotation_text().get_value_or(pkl->id())))
+			);
 		}
+
+		_changed = false;
+		set_title();
 	}
 
 private:
@@ -468,6 +670,8 @@ private:
 	void file_save ()
 	{
 		_dcp->write_xml(Config::instance()->signer_chain(), dcp::Filenames::ORIGINAL);
+		_changed = false;
+		set_title();
 	}
 
 	void file_exit ()
@@ -481,11 +685,31 @@ private:
 		dialog.ShowModal();
 	}
 
+	void set_title()
+	{
+		auto s = variant::wx::dcpomatic_editor();
+		if (_dcp) {
+			s += char_to_wx(" - ") + std_to_wx(_dcp->directory().string());
+		}
+		if (_changed) {
+			s += char_to_wx(" *");
+		}
+
+		SetTitle(s);
+	}
+
+	void changed()
+	{
+		_changed = true;
+		set_title();
+	}
+
 	wxPanel* _overall_panel = nullptr;
 	wxMenu* _file_menu = nullptr;
 	wxSizer* _main_sizer = nullptr;
 	wxNotebook* _notebook = nullptr;
 	optional<dcp::DCP> _dcp;
+	bool _changed = false;
 };
 
 

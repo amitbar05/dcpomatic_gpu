@@ -69,6 +69,7 @@ DCPContent::DCPContent(boost::filesystem::path p)
 	, _kdm_valid(false)
 	, _reference_video(false)
 	, _reference_audio(false)
+	, _reference_atmos(false)
 	, _three_d(false)
 {
 	LOG_GENERAL("Creating DCP content from {}", p.string());
@@ -112,6 +113,7 @@ DCPContent::DCPContent(cxml::ConstNodePtr node, boost::optional<boost::filesyste
 	_kdm_valid = node->bool_child("KDMValid");
 	_reference_video = node->optional_bool_child("ReferenceVideo").get_value_or(false);
 	_reference_audio = node->optional_bool_child("ReferenceAudio").get_value_or(false);
+	_reference_atmos = node->optional_bool_child("ReferenceAtmos").get_value_or(false);
 	if (version >= 37) {
 		_reference_text[TextType::OPEN_SUBTITLE] = node->optional_bool_child("ReferenceOpenSubtitle").get_value_or(false);
 		_reference_text[TextType::CLOSED_CAPTION] = node->optional_bool_child("ReferenceClosedCaption").get_value_or(false);
@@ -166,7 +168,6 @@ DCPContent::DCPContent(cxml::ConstNodePtr node, boost::optional<boost::filesyste
 		_content_versions.push_back(i->content());
 	}
 
-	_active_audio_channels = node->optional_number_child<int>("ActiveAudioChannels");
 	if (auto lang = node->optional_string_child("AudioLanguage")) {
 		_audio_language = dcp::LanguageTag(*lang);
 	}
@@ -290,13 +291,28 @@ DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool toler
 		}
 		auto as = make_shared<AudioStream>(examiner->audio_frame_rate(), examiner->audio_length(), examiner->audio_channels(), 24);
 		audio->set_stream(as);
-		auto m = as->mapping();
-		m.make_default(film ? film->audio_processor() : 0);
-		as->set_mapping(m);
+		auto mapping = as->mapping();
+		mapping.make_default(film ? film->audio_processor() : 0);
+
+		/* An ATMOS DCP probably has its channels labelled, so we know whether or not it has
+		 * HI/VI.  To take advantage of this (and prevent ATMOS DCPs always getting labelled
+		 * HI-VI) we look at > 8 channel DCPs and unmap any unlabelled channels (if there
+		 * are any labels at all).
+		 */
+		auto const labelled = examiner->labelled_audio_channels();
+		if (examiner->audio_channels() > 8 && !labelled.empty()) {
+			for (int input = 0; input < mapping.input_channels(); ++input) {
+				if (labelled.find(input) == labelled.end()) {
+					mapping.unmap_input(input);
+				}
+			}
+		}
+
+		as->set_mapping(mapping);
 
 		{
 			boost::mutex::scoped_lock lm(_mutex);
-			_active_audio_channels = examiner->active_audio_channels();
+			_labelled_audio_channels = examiner->labelled_audio_channels();
 			_audio_language = examiner->audio_language();
 		}
 	}
@@ -450,6 +466,7 @@ DCPContent::as_xml(xmlpp::Element* element, bool with_paths, PathBehaviour path_
 	cxml::add_text_child(element, "KDMValid", _kdm_valid ? "1" : "0");
 	cxml::add_text_child(element, "ReferenceVideo", _reference_video ? "1" : "0");
 	cxml::add_text_child(element, "ReferenceAudio", _reference_audio ? "1" : "0");
+	cxml::add_text_child(element, "ReferenceAtmos", _reference_atmos ? "1" : "0");
 	cxml::add_text_child(element, "ReferenceOpenSubtitle", _reference_text[TextType::OPEN_SUBTITLE] ? "1" : "0");
 	cxml::add_text_child(element, "ReferenceClosedCaption", _reference_text[TextType::CLOSED_CAPTION] ? "1" : "0");
 	if (_standard) {
@@ -493,10 +510,6 @@ DCPContent::as_xml(xmlpp::Element* element, bool with_paths, PathBehaviour path_
 		cxml::add_text_child(element, "ContentVersion", i);
 	}
 
-	if (_active_audio_channels) {
-		cxml::add_text_child(element, "ActiveAudioChannels", fmt::to_string(*_active_audio_channels));
-	}
-
 	if (_audio_language) {
 		cxml::add_text_child(element, "AudioLanguage", _audio_language->as_string());
 	}
@@ -527,6 +540,19 @@ DCPContent::as_xml(xmlpp::Element* element, bool with_paths, PathBehaviour path_
 
 	cxml::add_text_child(element, "OpenSubtitleHasBitmaps", _open_subtitle_has_bitmaps ? "1" : "0");
 	cxml::add_text_child(element, "OpenCaptionHasBitmaps", _open_caption_has_bitmaps ? "1" : "0");
+
+	if (_main_sound_configuration) {
+		cxml::add_text_child(element, "MainSoundConfiguration", _main_sound_configuration->as_string());
+	}
+
+	if (_main_picture_active_area) {
+		cxml::add_text_child(element, "MainPictureActiveAreaWidth", fmt::to_string(_main_picture_active_area->width));
+		cxml::add_text_child(element, "MainPictureActiveAreaHeight", fmt::to_string(_main_picture_active_area->height));
+	}
+
+	/* We don't save _labelled_audio_channels as only the player needs it, and that always examines
+	 * the content.
+	 */
 }
 
 
@@ -649,6 +675,17 @@ DCPContent::set_reference_audio(bool r)
 	{
 		boost::mutex::scoped_lock lm(_mutex);
 		_reference_audio = r;
+	}
+}
+
+void
+DCPContent::set_reference_atmos(bool r)
+{
+	ContentChangeSignaller cc(this, DCPContentProperty::REFERENCE_ATMOS);
+
+	{
+		boost::mutex::scoped_lock lm(_mutex);
+		_reference_atmos = r;
 	}
 }
 
@@ -834,6 +871,43 @@ DCPContent::can_reference_audio(shared_ptr<const Film> film, string& why_not) co
 
 
 bool
+DCPContent::can_reference_atmos(shared_ptr<const Film> film, string& why_not) const
+{
+	if (!atmos) {
+		/// TRANSLATORS: this string will follow "Cannot reference this DCP: "
+		why_not = _("it has no Atmos track.");
+		return false;
+	}
+
+	/* A VF takes the Atmos of each reel from the Atmos of the same reel here, so the Atmos must be as long as the
+	 * picture: if it is not, some reel has less Atmos than picture, or none.
+	 */
+	auto const rate = video_frame_rate();
+	auto const edit_rate = atmos->edit_rate();
+	if (video && rate && edit_rate.numerator != 0) {
+		auto const atmos_in_picture_frames = llrint(atmos->length() * *rate * edit_rate.denominator / edit_rate.numerator);
+		if (atmos_in_picture_frames != video->length()) {
+			/// TRANSLATORS: this string will follow "Cannot reference this DCP: "
+			why_not = _("its Atmos track does not cover all of its reels.");
+			return false;
+		}
+	}
+
+	auto part = [](shared_ptr<const Content> c) {
+		return static_cast<bool>(c->atmos);
+	};
+
+	if (overlaps(film, part)) {
+		/// TRANSLATORS: this string will follow "Cannot reference this DCP: "
+		why_not = _("it overlaps other Atmos content.");
+		return false;
+	}
+
+	return can_reference_anything(film, why_not);
+}
+
+
+bool
 DCPContent::can_reference_text(shared_ptr<const Film> film, TextType type, string& why_not) const
 {
 	if (_has_non_zero_entry_point[TextType::OPEN_SUBTITLE]) {
@@ -884,6 +958,7 @@ DCPContent::take_settings_from(shared_ptr<const Content> c)
 
 	_reference_video = dc->_reference_video;
 	_reference_audio = dc->_reference_audio;
+	_reference_atmos = dc->_reference_atmos;
 	_reference_text = dc->_reference_text;
 }
 
@@ -942,16 +1017,18 @@ DCPContent::check_font_ids()
 int
 DCPContent::active_audio_channels() const
 {
-	return _active_audio_channels.get_value_or(
-		(audio && audio->stream()) ? audio->stream()->channels() : 0
-		);
+	if (!_labelled_audio_channels.empty()) {
+		return _labelled_audio_channels.size();
+	}
+
+	return (audio && audio->stream()) ? audio->stream()->channels() : 0;
 }
 
 
 bool
 DCPContent::reference_anything() const
 {
-	if (reference_video() || reference_audio()) {
+	if (reference_video() || reference_audio() || reference_atmos()) {
 		return true;
 	}
 
