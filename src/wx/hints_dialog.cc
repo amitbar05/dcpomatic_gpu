@@ -45,10 +45,11 @@ using namespace boost::placeholders;
 #endif
 
 
-HintsDialog::HintsDialog(wxWindow* parent, std::weak_ptr<Film> film, bool ok)
+HintsDialog::HintsDialog(wxWindow* parent, std::weak_ptr<Film> film, bool ok, bool disable_audio_analysis)
 	: wxDialog(parent, wxID_ANY, _("Hints"))
 	, _film(film)
 	, _hints(0)
+	, _disable_audio_analysis(disable_audio_analysis)
 	, _finished(false)
 {
 	auto sizer = new wxBoxSizer(wxVERTICAL);
@@ -122,6 +123,9 @@ HintsDialog::film_change(ChangeType type)
 	_finished = false;
 
 	_hints.reset(new Hints(_film));
+	if (_disable_audio_analysis) {
+		_hints->disable_audio_analysis();
+	}
 	_hints_hint_connection = _hints->Hint.connect(bind(&HintsDialog::hint, this, _1));
 	_hints_progress_connection = _hints->Progress.connect(bind(&HintsDialog::progress, this, _1));
 	_hints_pulse_connection = _hints->Pulse.connect(bind(&HintsDialog::pulse, this));

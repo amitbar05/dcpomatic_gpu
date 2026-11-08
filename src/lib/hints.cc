@@ -404,14 +404,18 @@ Hints::scan_content(shared_ptr<const Film> film)
 
 	auto const have_text = iter != content.end();
 
-	if (check_loudness_done && !have_text) {
-		/* We don't need to check loudness, and we don't have any active text to check,
-		 * so a scan of the content is pointless.
-		 */
+	/* The audio side of the scan is settled when a usable loudness analysis
+	 * was loaded, and ALSO when the caller disabled the analysis outright
+	 * (the GPU export path in the simplified interface: SlangAudioAnalyseJob
+	 * already measured and levelled this mix, and the CPU cache this
+	 * loudness check reads is deliberately not written on that screen).
+	 * In both cases, a film with no active text has nothing left to examine:
+	 * running the pass would replay the whole programme for nothing. */
+	if ((check_loudness_done || _disable_audio_analysis) && !have_text) {
 		return;
 	}
 
-	if (check_loudness_done && have_text) {
+	if ((check_loudness_done || _disable_audio_analysis) && have_text) {
 		emit(boost::bind(boost::ref(Progress), _("Examining subtitles and closed captions")));
 	} else if (!check_loudness_done && !have_text) {
 		emit(boost::bind(boost::ref(Progress), _("Examining audio")));

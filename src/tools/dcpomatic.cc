@@ -1418,7 +1418,17 @@ private:
 		}
 
 		if (Config::instance()->show_hints_before_make_dcp()) {
+#ifdef DCPOMATIC_SLANG
+			/* The simplified interface's audio was already measured (and
+			 * levelled) by SlangAudioAnalyseJob; the CPU loudness cache this
+			 * scan reads is deliberately not written on that screen, so
+			 * without the flag the pre-export hints dialog would replay the
+			 * whole mix on the CPU ("Examining audio") for a number the GPU
+			 * pass already produced. */
+			HintsDialog hints(this, _film, false, Config::instance()->slang().simple_ui);
+#else
 			HintsDialog hints(this, _film, false);
+#endif
 			if (hints.ShowModal() == wxID_CANCEL) {
 				return;
 			}
@@ -1518,7 +1528,17 @@ private:
 		}
 
 		if (Config::instance()->show_hints_before_make_dcp()) {
+#ifdef DCPOMATIC_SLANG
+			/* The simplified interface's audio was already measured (and
+			 * levelled) by SlangAudioAnalyseJob; the CPU loudness cache this
+			 * scan reads is deliberately not written on that screen, so
+			 * without the flag the pre-export hints dialog would replay the
+			 * whole mix on the CPU ("Examining audio") for a number the GPU
+			 * pass already produced. */
+			HintsDialog hints(this, _film, false, Config::instance()->slang().simple_ui);
+#else
 			HintsDialog hints(this, _film, false);
+#endif
 			if (hints.ShowModal() == wxID_CANCEL) {
 				return;
 			}

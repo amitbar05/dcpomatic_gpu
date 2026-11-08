@@ -34,7 +34,14 @@ class Hints;
 class HintsDialog : public wxDialog
 {
 public:
-	HintsDialog(wxWindow* parent, std::weak_ptr<Film>, bool ok);
+	/** @param disable_audio_analysis true to skip the scan's audio replay and
+	 *  loudness check.  Set by the GPU export path when the simplified
+	 *  interface is in use: the film's audio was already measured (and
+	 *  levelled) by SlangAudioAnalyseJob, and the CPU analysis cache the
+	 *  loudness hint reads is deliberately not written on that screen, so
+	 *  without this the pre-export scan would replay the whole mix on the
+	 *  CPU ("Examining audio") for nothing. */
+	HintsDialog(wxWindow* parent, std::weak_ptr<Film>, bool ok, bool disable_audio_analysis = false);
 
 private:
 	void film_change(ChangeType);
@@ -51,6 +58,7 @@ private:
 	wxStaticText* _gauge_message;
 	wxRichTextCtrl* _text;
 	boost::scoped_ptr<Hints> _hints;
+	bool _disable_audio_analysis = false;
 	std::list<std::string> _current;
 	bool _finished;
 
