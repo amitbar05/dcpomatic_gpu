@@ -42,6 +42,7 @@
 #include <dcp/reel_text_asset.h>
 #include <fmt/format.h>
 #include <boost/algorithm/string.hpp>
+#include <cmath>
 #include <iostream>
 #include <numeric>
 
@@ -130,13 +131,42 @@ Hints::check_upmixers()
 				)
 		    );
 	} else if (ap && ap->id() == "smart-center-upmixer") {
+#ifdef DCPOMATIC_SLANG
+		/* The processor is the ANGLE-parameterised family, not the
+		 * full-extraction matrix this hint was first written against: at the
+		 * configured angle theta it moves (1 - cos theta) of the part of the
+		 * mix that is common to left and right into the centre, and left and
+		 * right keep the rest -- ALL of the stereo difference, and at the UI's
+		 * Off/Soft/Hard settings 0% / 13% / 29% of the common part.  "Removes
+		 * it from left/right, so left and right no longer carry your original
+		 * stereo signal" described the old full extraction and is wrong here;
+		 * worse, at Off the matrix is a bit-exact passthrough and the warning
+		 * would fire on a processor that changes nothing. */
+		int const angle = Config::instance()->slang().mix_angle_deg;
+		if (angle > 0) {
+			auto const clamped = std::min(90, std::max(0, angle));
+			auto const pct = lround((1 - cos(clamped * M_PI / 180.0)) * 100);
+			hint(variant::insert_dcpomatic(
+					fmt::format(
+						_("You are using {}'s \"Smart centre\" processor.  At its current setting it moves about {}% of "
+						  "the part of your mix that is common to left and right into the centre channel; left and right "
+						  "keep everything else, including the stereo difference, so they still carry your stereo image.  "
+						  "(A mono source is spread across the three front channels the same way.)  You should listen to "
+						  "the resulting DCP to make sure it still sounds good."),
+						pct
+					)
+				)
+			    );
+		}
+#else
 		hint(variant::insert_dcpomatic(
-				_("You are using {}'s \"Smart centre\" processor.  This extracts a centre "
-				  "channel from your stereo mix and removes it from left/right, so the left "
-				  "and right channels no longer carry your original stereo signal.  You should "
+				_("You are using {}'s \"Smart centre\" processor.  This moves part of "
+				  "the content that is common to your left and right channels into the "
+				  "centre channel; left and right keep the rest.  You should "
 				  "listen to the resulting DCP to make sure it still sounds good.")
 				)
 		    );
+#endif
 	}
 }
 
