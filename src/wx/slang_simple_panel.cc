@@ -134,6 +134,23 @@ enum class ExistingProject {
 static ExistingProject
 ask_existing_project(wxWindow* parent)
 {
+	enum {
+		ID_OPEN = wxID_HIGHEST + 1,
+		ID_ERASE,
+		ID_ANOTHER
+	};
+
+	struct Answer {
+		int id;
+		char const* label;
+	};
+
+	Answer const answers[] = {
+		{ ID_OPEN,   N_("Open the existing project")  },
+		{ ID_ERASE,  N_("Erase it and start over")    },
+		{ ID_ANOTHER, N_("Choose a different folder") },
+	};
+
 	wxDialog dialog(parent, wxID_ANY, _("Project already exists"));
 	auto sizer = new wxBoxSizer(wxVERTICAL);
 
@@ -145,37 +162,39 @@ ask_existing_project(wxWindow* parent)
 	text->Wrap(440);
 	sizer->Add(text, 0, wxALL, MARGIN);
 
-	struct Answer {
-		wxStandardID id;
-		char const* label;
-		ExistingProject choice;
-	};
-
-	Answer const answers[] = {
-		{ wxID_OK,     N_("Open the existing project"),  ExistingProject::LOAD         },
-		{ wxID_NO,     N_("Erase it and start over"),    ExistingProject::RESTART      },
-		{ wxID_CANCEL, N_("Choose a different folder"),  ExistingProject::PICK_ANOTHER },
-	};
-
+	wxButton* default_button = nullptr;
 	for (auto const& a: answers) {
 		auto button = new wxButton(&dialog, a.id, _(a.label));
+		/* A plain wxDialog only auto-closes on its stock wxID_OK/wxID_CANCEL
+		 * handling -- custom ids sit there doing nothing unless they end the
+		 * modal loop themselves (the first version of this dialog used
+		 * wxID_NO for Erase and the button did exactly that: nothing). */
+		button->Bind(
+			wxEVT_BUTTON,
+			[&dialog, id = a.id](wxCommandEvent&) { dialog.EndModal(id); }
+			);
 		sizer->Add(button, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, MARGIN / 2);
+		if (a.id == ID_OPEN) {
+			default_button = button;
+		}
 	}
 
-	dynamic_cast<wxButton*>(dialog.FindWindow(wxID_OK))->SetDefault();
+	dialog.SetDefaultItem(default_button);
+	/* Escape (no wxID_CANCEL button here): back to the picker, from which the
+	 * user can still cancel the add. */
+	dialog.SetEscapeId(ID_ANOTHER);
 
 	dialog.SetSizer(sizer);
 	sizer->Fit(&dialog);
 	dialog.CentreOnParent();
 
 	auto const r = dialog.ShowModal();
-	for (auto const& a: answers) {
-		if (r == a.id) {
-			return a.choice;
-		}
+	if (r == ID_OPEN) {
+		return ExistingProject::LOAD;
 	}
-	/* Closed from the title bar / Escape: back to the picker, from which the
-	 * user can still cancel the add. */
+	if (r == ID_ERASE) {
+		return ExistingProject::RESTART;
+	}
 	return ExistingProject::PICK_ANOTHER;
 }
 
