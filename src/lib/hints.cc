@@ -153,18 +153,16 @@ Hints::check_upmixers()
 			 * both substitutions in one string threw "argument not found" out
 			 * of the hints dialog). */
 			auto const moved = fmt::format(
-				_("At its current setting it moves about {}% of the part of "
-				  "your mix that is common to left and right into the centre "
-				  "channel; left and right keep everything else, including "
-				  "the stereo difference, so they still carry your stereo "
-				  "image.  (A mono source is spread across the three front "
-				  "channels the same way.)"),
+				_("It moves about {}% of what your left and right channels "
+				  "share into the centre channel; the stereo difference and "
+				  "the overall level are unchanged.  (Mono sources are "
+				  "spread across the front channels instead.)"),
 				pct
 				);
 			hint(
 				variant::insert_dcpomatic(_("You are using {}'s \"Smart centre\" processor."))
 				+ "  " + moved
-				+ "  " + _("You should listen to the resulting DCP to make sure it still sounds good.")
+				+ "  " + _("Listen to the resulting DCP to make sure it still sounds good.")
 				);
 		}
 #else
