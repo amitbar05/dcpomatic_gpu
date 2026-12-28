@@ -1827,8 +1827,10 @@ Film::maybe_add_content(weak_ptr<Job> j, vector<weak_ptr<Content>> const& weak_c
 		 * user picked before this content was even added
 		 * (SlangSimplePanel::ensure_film); `automatic_audio_analysis`
 		 * defaults to false upstream, so that is the normal DCP-o-matic
-		 * path, not a degraded one. */
-		|| ((Config::instance()->slang().enable && Config::instance()->slang().auto_gain) && !Config::instance()->slang().simple_ui)
+		 * path, not a degraded one.  slang_path_enabled(), not the box on its
+		 * own: DCPOMATIC_SLANG=0 turns the whole integration off, and the test
+		 * suite relies on that. */
+		|| ((slang_path_enabled() && Config::instance()->slang().auto_gain) && !Config::instance()->slang().simple_ui)
 #endif
 		;
 
@@ -1907,7 +1909,11 @@ Film::add_content(vector<shared_ptr<Content>> const& content)
 void
 Film::maybe_match_source_bitrate()
 {
-	if (!Config::instance()->slang().enable) {
+	/* slang_path_enabled() rather than the box on its own at this and the
+	 * two maybe_* gates below: the env switch overrides the config in both
+	 * directions (slang_config.h), and DCPOMATIC_SLANG=0 is how the test
+	 * suite keeps the integration -- not just the GPU encode path -- off. */
+	if (!slang_path_enabled()) {
 		return;
 	}
 
@@ -1967,7 +1973,7 @@ void
 Film::maybe_smart_center_upmix()
 {
 	auto const slang = Config::instance()->slang();
-	if (!slang.enable || !slang.simple_ui || !slang.smart_center) {
+	if (!slang_path_enabled() || !slang.simple_ui || !slang.smart_center) {
 		return;
 	}
 
@@ -2146,7 +2152,7 @@ Film::migrate_smart_center_mono_mapping()
 void
 Film::maybe_analyse_audio_gain()
 {
-	if (!Config::instance()->slang().enable) {
+	if (!slang_path_enabled()) {
 		return;
 	}
 

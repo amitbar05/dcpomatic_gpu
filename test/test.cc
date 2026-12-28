@@ -126,6 +126,13 @@ setup_test_config()
 		LogEntry::TYPE_ERROR | LogEntry::TYPE_DISK
 		);
 	Config::instance()->set_automatic_audio_analysis(false);
+#ifdef DCPOMATIC_SLANG
+	/* The GPU encoder is on by default; pin it off for the suite, so no test
+	 * reaches for a frame server that is not there.  The env switch, not the
+	 * config: it overrides the fresh configs ConfigRestorer makes and travels
+	 * into the CLI tools the *_cli_test cases run through system(). */
+	setenv("DCPOMATIC_SLANG", "0", 1);
+#endif
 #ifdef DCPOMATIC_GROK
 	Config::instance()->set_grok(Config::Grok{});
 #endif

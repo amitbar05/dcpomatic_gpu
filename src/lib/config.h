@@ -704,8 +704,16 @@ public:
 
 		void as_xml(xmlpp::Element* node) const;
 
-		/** encode J2K frames on the GPU via the Slang frame server */
-		bool enable = false;
+		/** encode J2K frames on the GPU via the Slang frame server.
+		 *  On by default since 2026-12-28.  A fresh configuration -- no
+		 *  <Slang> node, or one without <Enable> -- uses the GPU encoder,
+		 *  and an export that cannot reach the frame server stops with
+		 *  instructions instead of quietly encoding on the CPU.  as_xml()
+		 *  has always written <Enable>, so a config written before that
+		 *  date carries an explicit 0 and keeps the CPU path until the box
+		 *  is ticked.  DCPOMATIC_SLANG=0 turns the GPU path off whatever
+		 *  this says (slang_config.h). */
+		bool enable = true;
 		/* There used to be a `coder` member here ("mq" or "ht"), with a
 		 * Preferences picker and an export-time dialog to set it.  The HTJ2K
 		 * (JPEG 2000 Part 15) coder was removed from this integration on

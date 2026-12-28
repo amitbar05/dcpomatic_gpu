@@ -29,6 +29,11 @@
 #include "lib/zipper.h"
 #include "test.h"
 #include <boost/test/unit_test.hpp>
+#ifdef DCPOMATIC_SLANG
+#include "lib/slang_config.h"
+#include <libcxml/cxml.h>
+#include <cstdlib>
+#endif
 #include <fstream>
 
 
@@ -677,3 +682,89 @@ BOOST_AUTO_TEST_CASE(default_territory_config_round_trip_test)
 
 	BOOST_CHECK(!Config::instance()->default_territory());
 }
+
+
+#ifdef DCPOMATIC_SLANG
+
+/** The GPU encoder is the default (2026-12-28): a fresh configuration has it
+ *  on, and only an explicit <Enable>0</Enable> turns it off.  A real
+ *  save-then-reload at each step, because the read side is half of what a
+ *  default is. */
+BOOST_AUTO_TEST_CASE(slang_encoder_default_test)
+{
+	auto const dir = boost::filesystem::current_path() / "build/test/slang_encoder_default_test";
+	ConfigRestorer cr(dir);
+	boost::filesystem::remove_all(dir);
+	boost::filesystem::create_directories(dir);
+
+	/* No config file: the defaults. */
+	BOOST_CHECK(Config::instance()->slang().enable);
+
+	/* Written out as on, and read back as on. */
+	Config::instance()->write();
+	auto const file = dir / "2.18" / "config.xml";
+	{
+		cxml::Document f("Config");
+		f.read_file(file.string());
+		BOOST_CHECK(f.node_child("Slang")->bool_child("Enable"));
+	}
+	Config::drop();
+	BOOST_CHECK(Config::instance()->slang().enable);
+
+	/* Off survives a round trip. */
+	auto slang = Config::instance()->slang();
+	slang.enable = false;
+	Config::instance()->set_slang(slang);
+	Config::instance()->write();
+	Config::drop();
+	BOOST_CHECK(!Config::instance()->slang().enable);
+
+	/* A <Slang> node without <Enable> is a fresh config as far as the
+	 * encoder is concerned: it reads back as the default, not as off. */
+	{
+		Editor editor(file);
+		editor.replace("<Enable>0</Enable>", "");
+	}
+	Config::drop();
+	BOOST_CHECK(Config::instance()->slang().enable);
+}
+
+
+/** DCPOMATIC_SLANG overrides the Preferences box in both directions: 0
+ *  forces the OpenJPEG path, anything else forces the GPU path. */
+BOOST_AUTO_TEST_CASE(slang_env_switch_test)
+{
+	/* The suite runs with DCPOMATIC_SLANG=0 (see setup_test_config); put it
+	 * back whatever happens below. */
+	char const* old = getenv("DCPOMATIC_SLANG");
+	std::string const restore = old ? old : "";
+	auto const old_slang = Config::instance()->slang();
+	auto slang = old_slang;
+	auto set_box = [&slang](bool on) {
+		slang.enable = on;
+		Config::instance()->set_slang(slang);
+	};
+
+	set_box(true);
+	BOOST_CHECK(!slang_path_enabled());
+
+	setenv("DCPOMATIC_SLANG", "1", 1);
+	BOOST_CHECK(slang_path_enabled());
+
+	set_box(false);
+	BOOST_CHECK(slang_path_enabled());
+
+	setenv("DCPOMATIC_SLANG", "", 1);
+	BOOST_CHECK(slang_path_enabled());
+
+	/* Unset, the box decides. */
+	unsetenv("DCPOMATIC_SLANG");
+	BOOST_CHECK(!slang_path_enabled());
+	set_box(true);
+	BOOST_CHECK(slang_path_enabled());
+
+	Config::instance()->set_slang(old_slang);
+	setenv("DCPOMATIC_SLANG", restore.c_str(), 1);
+}
+
+#endif

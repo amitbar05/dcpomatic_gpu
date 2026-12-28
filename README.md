@@ -15,9 +15,13 @@ The GPU encoder itself lives in a separate repository
 canonical copies of every file this fork *adds*, the `slang_integration.patch`
 (which additionally carries every hunk applied to existing upstream files, since
 those have no copy), and the full technical write-up live there under
-`encoder/integration/dcpomatic/`. Everything here is gated behind
-`-DDCPOMATIC_SLANG` (and the runtime `DCPOMATIC_SLANG` env var / Preferences
-switch), so an unconfigured build is stock DCP-o-matic.
+`encoder/integration/dcpomatic/`. Everything here is gated behind the build
+flag `-DDCPOMATIC_SLANG`, so an unconfigured build is stock DCP-o-matic. In a
+Slang build the GPU encoder is **on by default** (since 2026-12-28): a fresh
+configuration uses it, and an export that cannot reach the frame server stops
+with instructions on how to start it rather than quietly encoding on the CPU.
+Preferences → GPU (Slang) turns it off, and so does `DCPOMATIC_SLANG=0`; any
+other value of that variable forces it on.
 
 ## Features added to DCP-o-matic
 
@@ -116,13 +120,14 @@ goes, see what is about to happen to the sound, press one button.
 
 ### GUI
 
-- **Preferences → GPU (Slang)** — enable the GPU export, pick the coder, set the
-  frame-server socket, and toggle the audio + bit-rate automation.
+- **Preferences → GPU (Slang)** — the GPU export switch (on by default), the
+  frame-server socket, and the audio + bit-rate automation.
 - **Jobs → Make DCP using GPU (Ctrl-Shift-M)** — one-click GPU export that applies
-  bit-rate matching, the smart-centre upmix, the audio auto-gain, and the coder
-  picker, then makes the DCP.
-- **Coder-picker dialog** — an HT-vs-MQ chooser with a plain-language summary of
-  each, shown at export time.
+  bit-rate matching, the smart-centre upmix and the audio auto-gain, then makes
+  the DCP.
+- **Export confirmation dialog** — lists what the export is about to change
+  about the project (the audio processor, the channel count, the bit rate) and
+  asks before changing any of it.
 - **Directory-chooser "New Folder" fix** — folder pickers/dialogs allow creating
   new folders again on GTK (also submitted upstream as PR #44).
 

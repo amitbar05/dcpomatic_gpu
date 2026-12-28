@@ -1825,7 +1825,7 @@ Config::Slang::Slang() = default;
 
 
 Config::Slang::Slang(cxml::ConstNodePtr node)
-	: enable(node->optional_bool_child("Enable").get_value_or(false))
+	: enable(node->optional_bool_child("Enable").get_value_or(true))
 	, socket(node->optional_string_child("Socket").get_value_or("/tmp/j2k_frames.sock"))
 	, auto_gain(node->optional_bool_child("AutoGain").get_value_or(true))
 	, smart_center(node->optional_bool_child("SmartCentre").get_value_or(true))
@@ -1834,6 +1834,11 @@ Config::Slang::Slang(cxml::ConstNodePtr node)
 	, workers(node->optional_number_child<int>("Workers").get_value_or(0))
 	, simple_ui(node->optional_bool_child("SimpleUI").get_value_or(false))
 {
+	/* No <Enable> is a fresh config: the GPU encoder is on (the default
+	 * since 2026-12-28).  as_xml() has always written the element, so a
+	 * config written before that date says 0 explicitly and keeps the CPU
+	 * path. */
+
 	/* A config written before 2026-07-31 carries <Coder>mq</Coder> or
 	 * <Coder>ht</Coder>.  It is deliberately NOT read: HTJ2K (Part 15) is gone
 	 * from this integration and MQ is the only coder, so there is nothing the

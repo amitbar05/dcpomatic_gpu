@@ -40,6 +40,11 @@
  *  only sees frames it encodes.
  *
  *  Any second copy of the test will drift the same way; call this instead.
+ *  That includes the integration's other content-add gates since 2026-12-28
+ *  (Film::maybe_match_source_bitrate, maybe_smart_center_upmix,
+ *  maybe_analyse_audio_gain and the audio analysis that feeds the audio
+ *  dialog): they used to read the config box on its own, so an env switch
+ *  that forced the path off left them running.
  *
  *  There used to be a second function here, slang_effective_coder(), returning
  *  "ht" or "mq".  The HTJ2K (JPEG 2000 Part 15) coder was removed from this
@@ -49,6 +54,12 @@
 
 /** @return true if the Slang GPU encode path will be used, from either switch
  *  (Preferences -> GPU (Slang), or the DCPOMATIC_SLANG env var).
+ *
+ *  The env var wins over the box in both directions: DCPOMATIC_SLANG=0 forces
+ *  the OpenJPEG path and turns the rest of the integration off with it, any
+ *  other value (including an empty one, as before 2026-12-28) forces the GPU
+ *  path and the integration on.  Unset, the box decides, and it is ticked
+ *  on a fresh config.
  */
 bool slang_path_enabled();
 
