@@ -1642,7 +1642,7 @@ private:
 
 	void jobs_export_video_file()
 	{
-		ExportVideoFileDialog dialog(this, _film->isdcf_name(true, Config::instance()->add_multiple_open_text_languages_to_isdcf_name()));
+		ExportVideoFileDialog dialog(this, _film->isdcf_name(true));
 		if (dialog.ShowModal() != wxID_OK) {
 			return;
 		}
@@ -1669,7 +1669,7 @@ private:
 
 	void jobs_export_audio_file()
 	{
-		ExportAudioFileDialog dialog(this, _film->isdcf_name(true, Config::instance()->add_multiple_open_text_languages_to_isdcf_name()));
+		ExportAudioFileDialog dialog(this, _film->isdcf_name(true));
 		if (dialog.ShowModal() != wxID_OK) {
 			return;
 		}
@@ -1729,7 +1729,7 @@ private:
 				_film,
 				job,
 				dialog.path(),
-				_film->isdcf_name(true, Config::instance()->add_multiple_open_text_languages_to_isdcf_name()),
+				_film->isdcf_name(true),
 				dialog.split_reels(),
 				dialog.include_font(),
 				dialog.format()
