@@ -2069,14 +2069,16 @@ Film::maybe_retire_smart_center_upmix()
 }
 
 
-/** Bring a mono source that predates the L/C/R spread (2026-07-25) onto the
- *  upmixer's mono leg.
+/** Bring a mono source that predates the upmixer's mono leg (2026-07-25) onto
+ *  that leg, where it plays from the centre speaker alone.
  *
  *  The mapping is persisted per content in metadata.xml, so a project analysed
  *  before that change still routes its mono stream to the L and R legs -- the
- *  old default, which puts everything in C and leaves L' = R' = 0.  Changing
- *  the processor's default alone would therefore be invisible on every existing
- *  project, which is exactly the class of silent no-op the auto-gain digest had.
+ *  old default, which runs the STEREO matrix on it: the source plays as an L/R
+ *  phantom with only part of it in the centre, and at mix angle 0 with no
+ *  centre at all.  Changing the processor's default alone would therefore be
+ *  invisible on every existing project, which is exactly the class of silent
+ *  no-op the auto-gain digest had.
  *
  *  ONLY the exact old default is rewritten (mono in, both legs at unity,
  *  nothing on the mono leg).  Any other mapping is somebody's deliberate
@@ -2084,11 +2086,11 @@ Film::maybe_retire_smart_center_upmix()
  *
  *  ONE-SHOT per film (_slang_mono_mapping_migrated).  "Once moved, the pattern
  *  no longer matches" is not enough on its own, because the user can put it
- *  back: mapping mono to both stereo legs at unity is how you ask this
- *  processor for cinema-correct centre-ONLY mono, and it is three clicks in the
- *  audio mapping grid.  Matching on the pattern for ever therefore reverted that
- *  edit -- silently, into metadata.xml -- on every GPU export, simplified-panel
- *  load and content import.
+ *  back: mapping mono to both stereo legs at unity is three clicks in the
+ *  audio mapping grid, and a deliberate routing -- the L/R phantom above --
+ *  that must survive.  Matching on the pattern for ever therefore reverted
+ *  that edit -- silently, into metadata.xml -- on every GPU export,
+ *  simplified-panel load and content import.
  */
 bool
 Film::migrate_smart_center_mono_mapping()

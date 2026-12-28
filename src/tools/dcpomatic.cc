@@ -1296,7 +1296,7 @@ private:
 		film->maybe_retire_smart_center_upmix();
 
 		/* Before the analysis, never after: it measures the mix this changes.
-		 * A project made before the mono L/C/R spread still routes its mono
+		 * A project made before mono got its own leg (2026-07-25) still routes its mono
 		 * stream to the upmixer's L/R legs, and the peak of the OLD mix would
 		 * be the one normalised. */
 		film->migrate_smart_center_mono_mapping();

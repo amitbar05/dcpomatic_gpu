@@ -39,22 +39,37 @@ using std::vector;
  * tests/test_smart_center_matrix.py slices this block out and compiles it
  * standalone, so the matrix is EXECUTED by the gate rather than eyeballed). */
 
-/** The four gains of the angle-parameterised upmix.
+/** The four gains of the smart-centre upmix.
  *
- *  `angle_deg` places the mono source and the stereo mid between "nothing
- *  moves" (0) and "everything moves" (90); the callers compute these ONCE PER
- *  STREAM, never per sample.  cos^2 of the energy stays where it came from
- *  and sin^2 moves, so both matrices below conserve power exactly at every
- *  angle:
+ *  `angle_deg` places the stereo mid between "nothing moves" (0) and
+ *  "everything moves" (90); the callers compute these ONCE PER STREAM, never
+ *  per sample.  cos^2 of the shared energy stays where it came from and sin^2
+ *  moves, so the stereo matrix below conserves power exactly at every angle:
  *
  *      stereo, m = (L+R)/2:   L' = L - side * m,  C = centre * m
- *      mono:                  C  = mono_centre * M,  L = R = mono_side * M
  *
  *  At angle 0 the stereo pair comes out EXACTLY (0, 0) (1 - cos 0 == 0 in
- *  IEEE arithmetic) and the mono pair (1, 0), so stereo keeps its bits with a
- *  silent centre and mono plays from the centre speaker alone.  Angles are
- *  clamped to [0, 90]: past 90 the sides stop giving energy up and start
+ *  IEEE arithmetic), so stereo keeps its bits with a silent centre.  Angles
+ *  are clamped to [0, 90]: past 90 the sides stop giving energy up and start
  *  being amplified, which no caller means.
+ *
+ *  The mono pair is NOT a function of the angle: (1, 0) at every setting, so
+ *  a mono source plays from the centre speaker alone (C = M, L and R silent)
+ *  whatever the Sound card's Centre mix is set to.  From 2026-11-02 until
+ *  2026-12-28 it shared the stereo's angle (C = cos a * M, L = R =
+ *  sin a / sqrt 2 * M).  That conserves power per sample in the FILE, and
+ *  comb-filters in a room: the left and right speakers sit farther from the
+ *  seats than the centre one, so their copies of the SAME waveform arrive a
+ *  few milliseconds late and add to the centre's at a frequency-dependent
+ *  phase.  At the 30-degree default the sides summed to 0.816 of the centre
+ *  -- within 5 degrees of the angle (35.3) at which they equal it and cancel
+ *  it entirely at the notches -- so the 2026-11-10 test DCP's gains work out,
+ *  at a centre seat, to -14.7 dB .. +5.2 dB against centre-alone across the
+ *  speech band.  The owner heard its dialogue as muffled and weak and decided
+ *  that mono is centre-only (Dolby's 5.1-Channel Production Guidelines,
+ *  5.3.1, describe the same effect).  The two parameters stay so this block's
+ *  signature is unchanged for do_run(), the Python mirrors and the standalone
+ *  gate that compiles it.
  */
 static void
 smart_center_gains(int angle_deg, float* side, float* centre,
@@ -64,8 +79,8 @@ smart_center_gains(int angle_deg, float* side, float* centre,
 	float const a = clamped * static_cast<float>(M_PI) / 180.0f;
 	*side = 1.0f - std::cos(a);
 	*centre = std::sqrt(2.0f) * std::sin(a);
-	*mono_centre = std::cos(a);
-	*mono_side = std::sin(a) / std::sqrt(2.0f);
+	*mono_centre = 1.0f;
+	*mono_side = 0.0f;
 }
 
 
@@ -75,7 +90,7 @@ smart_center_gains(int angle_deg, float* side, float* centre,
  *  source is routed there); the gains come from smart_center_gains().  The
  *  three outputs are the front DCP channels.  The two legs' terms add
  *  linearly, so a film holding one mono AND one stereo content simply runs
- *  both matrices.
+ *  both: the stereo matrix on the L/R legs and C = M for the mono leg.
  */
 static void
 smart_center_sample(float left, float right, float mono,
@@ -157,7 +172,9 @@ SmartCenterUpmixer::do_run(shared_ptr<const AudioBuffers> in, int channels)
 	/* The mix angle is a CONFIG preference (the simple UI's Sound card), not a
 	 * film property, so it is read here.  A config the UI never wrote holds
 	 * the default (30, "Soft"); values the UI does not offer are clamped by
-	 * smart_center_gains().  Gains once per call: per-stream, not per-sample. */
+	 * smart_center_gains().  Gains once per call: per-stream, not per-sample.
+	 * The angle governs the stereo legs only; the mono leg is centre-only at
+	 * every angle (see smart_center_gains()). */
 	auto const angle = Config::instance()->slang().mix_angle_deg;
 	float side = 0.0f;
 	float centre = 0.0f;
@@ -226,11 +243,12 @@ SmartCenterUpmixer::make_audio_mapping_default(AudioMapping& mapping) const
 	auto const inputs = mapping.input_channels();
 
 	if (inputs == 1) {
-		/* Mono: its own leg, which do_run() spreads at the configured
-		 * angle -- centre-dominant at every setting the UI offers, and
-		 * the centre speaker alone at 0.  (Feeding both L/R legs
-		 * instead -- what this did until 2026-07-25 -- puts the whole
-		 * signal into the difference-zero sides and leaves C empty.) */
+		/* Mono: its own leg, which do_run() plays from the centre speaker
+		 * alone at every mix angle.  (Feeding both L/R legs instead --
+		 * what this did until 2026-07-25 -- runs the STEREO matrix on
+		 * it: an identical signal on both legs leaves cos(a) of it on
+		 * the sides and puts only part of it in C, and at angle 0
+		 * nothing in C at all.) */
 		mapping.set(0, MONO_INPUT, 1);
 		return;
 	}
@@ -248,10 +266,10 @@ SmartCenterUpmixer::input_names() const
 	vector<NamedChannel> names = {
 		NamedChannel(_("Left"), 0),
 		NamedChannel(_("Right"), 1),
-		/* Not a DCP channel: the leg a mono source takes, spread to L/C/R
-		 * by do_run().  Named for what routing content here DOES, since
-		 * that is what the mapping grid is asking the operator. */
-		NamedChannel(_("Mono (to L/C/R)"), SmartCenterUpmixer::MONO_INPUT)
+		/* Not a DCP channel: the leg a mono source takes to the centre
+		 * speaker.  Named for what routing content here DOES, since that
+		 * is what the mapping grid is asking the operator. */
+		NamedChannel(_("Mono (to centre)"), SmartCenterUpmixer::MONO_INPUT)
 	};
 
 	for (auto name: AudioProcessor::input_names()) {

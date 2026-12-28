@@ -770,6 +770,17 @@ SlangAudioAnalyseJob::mix_digest(shared_ptr<const Film> film)
 	 * re-analyse over a knob they do not use. */
 	if (proc && proc->id() == "smart-center-upmixer") {
 		key += fmt::format("|mixangle={}", Config::instance()->slang().mix_angle_deg);
+		/* ...and so is which MATRIX the processor runs.  The id above has read
+		 * "smart-center-upmixer" across every revision of it, so without this
+		 * term a film analysed under an earlier matrix would keep matching
+		 * this key for good.  Revision 2 is the 2026-12-28 change: mono plays
+		 * from the centre alone at every angle (it used to be spread by the
+		 * angle).  A mono film analysed before it holds a gain and channel
+		 * levels measured on a mix with three active fronts; the new mix
+		 * peaks up to 3 dB higher in C at that same gain, so the stored one
+		 * must not be reused.  Bump this whenever the processor's maths
+		 * change; bump dgst= below only when the set of terms changes. */
+		key += "|scmatrix=2";
 	}
 	/* The gain POLICY, not just the mix: a stored gain is only still correct if
 	 * the rule that produced it is the rule in force now. Without this, changing
@@ -792,8 +803,9 @@ SlangAudioAnalyseJob::mix_digest(shared_ptr<const Film> film)
 	/* Schema version of the key itself.  Every term above is a property that
 	 * changes the mix or the policy; this one changes when the SET of terms
 	 * does (a term added, renamed or re-scaled), so a stored gain is never
-	 * reinterpreted under a key that would still happen to match. */
-	key += "|dgst=3";
+	 * reinterpreted under a key that would still happen to match.  4 is the
+	 * 2026-12-28 addition of scmatrix=; every stored gain re-analyses once. */
+	key += "|dgst=4";
 	return key;
 }
 

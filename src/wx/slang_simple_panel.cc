@@ -1023,17 +1023,16 @@ SlangSimplePanel::build_audio_card(wxWindow* parent, wxSizer* sizer)
 	_mix_soft = new SlangFlatButton(_audio_card, _("Soft"), SlangFlatButton::Kind::SECONDARY);
 	_mix_soft->SetToolTip(
 		_("The default. A quarter of what left and right share becomes a centre "
-		  "channel and comes back out of them; mono is spread over the three front "
-		  "speakers with the centre dominant.")
+		  "channel and comes back out of them; mono plays from the centre speaker "
+		  "alone.")
 		);
 	_mix_soft->on_click([this]() { set_mix_angle(30); });
 	mix_row->Add(_mix_soft, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(8));
 
 	_mix_hard = new SlangFlatButton(_audio_card, _("Hard"), SlangFlatButton::Kind::SECONDARY);
 	_mix_hard->SetToolTip(
-		_("Half of what left and right share moves to the centre; mono is spread "
-		  "more evenly over the three front speakers. Loudness is preserved at "
-		  "every setting.")
+		_("Half of what left and right share moves to the centre; mono plays from "
+		  "the centre speaker alone. Loudness is preserved at every setting.")
 		);
 	_mix_hard->on_click([this]() { set_mix_angle(45); });
 	mix_row->Add(_mix_hard, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP(8));
@@ -1353,7 +1352,7 @@ SlangSimplePanel::set_film(shared_ptr<Film> film)
 	}
 
 	if (_film && _active && signal_manager) {
-		/* A project made before the mono L/C/R spread opens with its mono
+		/* A project made before mono got its own leg (2026-07-25) opens with its mono
 		 * stream still on the upmixer's L/R legs.  The export migrates it too,
 		 * but doing it on open as well is what keeps this screen honest: it is
 		 * supposed to show what will be exported, and the routing it draws

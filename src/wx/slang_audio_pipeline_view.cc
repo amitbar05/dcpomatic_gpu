@@ -68,10 +68,10 @@ to_dbfs(double linear)
  *  channels: speaker letters.  A mono file's one channel is C, not "Mono" --
  *  that is its identity on every path this screen can draw (a no-processor
  *  film maps mono onto the centre by default, and the upmixer's mono leg
- *  carries it centre-dominant, the centre speaker alone at angle 0), so the
- *  picture reads C in, C -- with L and R alongside -- out.  Anything else
- *  (multiple streams, unusual channel counts, a layout we would have to guess
- *  at) keeps the exact name rather than risking a confident mislabel.
+ *  carries it to the centre speaker alone at every mix angle), so the
+ *  picture reads C in, C out.  Anything else (multiple streams, unusual
+ *  channel counts, a layout we would have to guess at) keeps the exact name
+ *  rather than risking a confident mislabel.
  */
 static wxString
 source_channel_name(int channel, int channels, std::string const& exact)
@@ -220,16 +220,20 @@ SlangAudioPipelineView::refresh_state()
 			 * person who does not is no longer confronted by it.
 			 *
 			 * Since 2026-11-02 the matrix is not one matrix: it is the
-			 * SmartCentre angle (the Sound card's Centre mix choice), so both
-			 * the sentences and the tooltip are written FROM the configured
+			 * SmartCentre angle (the Sound card's Centre mix choice), so the
+			 * stereo sentences and its tooltip are written FROM the configured
 			 * angle.  A caption hardcoded for one setting would describe a mix
 			 * the DCP does not contain the moment the user picks another. */
 			auto const angle = Config::instance()->slang().mix_angle_deg;
+			/* Mono does not depend on the angle: it plays from the centre
+			 * speaker alone at every setting.  (Soft and Hard used to spread
+			 * it over the three fronts, which comb-filtered in the room --
+			 * see SmartCenterUpmixer.) */
+			if (mono_leg_fed) {
+				_processor_lines.push_back(_("Your mono sound plays from the centre speaker alone"));
+			}
 			if (angle == 0) {
-				/* Off: both legs are endpoint behaviour -- nothing moves. */
-				if (mono_leg_fed) {
-					_processor_lines.push_back(_("Your mono sound plays from the centre speaker alone"));
-				}
+				/* Off: the stereo legs are endpoint behaviour -- nothing moves. */
 				if (stereo_legs_fed) {
 					_processor_lines.push_back(_("Left and right pass through unchanged"));
 					_processor_lines.push_back(_("no centre channel is mixed from them"));
@@ -241,17 +245,8 @@ SlangAudioPipelineView::refresh_state()
 				}
 			} else {
 				/* cos^2 stays, sin^2 moves: a quarter of the shared energy at
-				 * 30 degrees, half at 45.  Both matrices preserve loudness
+				 * 30 degrees, half at 45.  The matrix preserves loudness
 				 * exactly, which is the one number worth saying out loud. */
-				if (mono_leg_fed) {
-					if (angle <= 30) {
-						_processor_lines.push_back(_("Your mono sound is spread over the three front speakers"));
-						_processor_lines.push_back(_("with the centre clearly the loudest of the three"));
-					} else {
-						_processor_lines.push_back(_("Your mono sound is spread over the three front speakers"));
-						_processor_lines.push_back(_("more evenly, the centre less dominant"));
-					}
-				}
 				if (stereo_legs_fed) {
 					if (angle <= 30) {
 						_processor_lines.push_back(_("Some of what left and right share becomes the centre"));
@@ -268,10 +263,7 @@ SlangAudioPipelineView::refresh_state()
 				} else if (stereo_legs_fed) {
 					_processor_lines.push_back(_("The mix keeps its loudness exactly at every setting"));
 				}
-				if (mono_leg_fed && !stereo_legs_fed) {
-					_processor_lines.push_back(_("The spread keeps its loudness exactly at every setting"));
 				}
-			}
 
 			_processor_tooltip = _("Smart centre builds the centre channel a mono or stereo source does not have.");
 			if (stereo_legs_fed) {
@@ -289,17 +281,13 @@ SlangAudioPipelineView::refresh_state()
 					);
 			}
 			if (mono_leg_fed) {
-				auto const matrix = angle == 0
-					? _("Mono:  C = M,  L and R silent (the centre speaker alone)")
-					: angle <= 30
-						? _("Mono:  C = 0.866 x M,  L = R = 0.354 x M")
-						: _("Mono:  C = 0.707 x M,  L = R = 0.5 x M");
+				/* The same at every angle: mono is centre-only. */
 				_processor_tooltip += char_to_wx("\n\n");
-				_processor_tooltip += matrix;
+				_processor_tooltip += _("Mono:  C = M,  L and R silent (the centre speaker alone)");
 				_processor_tooltip += char_to_wx("\n");
 				_processor_tooltip += _(
-					"The spread keeps its loudness exactly: played on the three front "
-					"speakers together it reads the same as the source."
+					"It is deliberately not spread over left and right: the same "
+					"signal from three speakers at different distances muffles speech."
 					);
 			}
 			_processor_tooltip += char_to_wx("\n\n");
@@ -463,19 +451,16 @@ SlangAudioPipelineView::processor_destinations(int mix_input_index) const
 
 	/* SmartCenterUpmixer::do_run(): its two legs become L', R' and their mid
 	 * partly becomes C, so each leg reaches both its own channel and the
-	 * centre; the mono leg is spread over the three front channels.  The
+	 * centre; the mono leg goes to the centre alone, at every mix angle.  The
 	 * pass-through legs (HI/VI/DBP/DBS/Sign) keep their own channel.  At mix
-	 * angle 0 nothing reaches the centre: the picture must not draw links the
-	 * matrix does not make. */
+	 * angle 0 nothing reaches the centre from the stereo legs: the picture
+	 * must not draw links the matrix does not make. */
 	auto const angle = Config::instance()->slang().mix_angle_deg;
-	if (angle == 0) {
-		if (index == SmartCenterUpmixer::MONO_INPUT) {
-			return { 2 };
-		}
-		return { index };
-	}
 	if (index == SmartCenterUpmixer::MONO_INPUT) {
-		return { 0, 1, 2 };
+		return { 2 };
+	}
+	if (angle == 0) {
+		return { index };
 	}
 	if (index == 0 || index == 1) {
 		return { index, 2 };

@@ -80,7 +80,7 @@ private:
 		_auto_gain = new CheckBox(_panel, _("Analyse audio on the GPU and normalize gain to just under -3.5dB"));
 		_panel->GetSizer()->Add(_auto_gain, 0, wxALL | wxEXPAND, _border);
 
-		_smart_center = new CheckBox(_panel, _("Mix mono/stereo sources to L/C/R with a smart centre"));
+		_smart_center = new CheckBox(_panel, _("Mix mono/stereo sources to L/C/R with a smart centre (mono goes to the centre alone)"));
 		_panel->GetSizer()->Add(_smart_center, 0, wxALL | wxEXPAND, _border);
 
 		_match_source_bitrate = new CheckBox(_panel, _("Set the DCP's video bit rate from the source video's (scaled for its codec's efficiency)"));

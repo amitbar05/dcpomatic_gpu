@@ -155,8 +155,8 @@ Hints::check_upmixers()
 			auto const moved = fmt::format(
 				_("It moves about {}% of what your left and right channels "
 				  "share into the centre channel; the stereo difference and "
-				  "the overall level are unchanged.  (Mono sources are "
-				  "spread across the front channels instead.)"),
+				  "the overall level are unchanged.  (Mono sources always "
+				  "play from the centre speaker alone.)"),
 				pct
 				);
 			hint(

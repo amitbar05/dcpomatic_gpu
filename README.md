@@ -85,14 +85,16 @@ goes, see what is about to happen to the sound, press one button.
   `AudioProcessor` that builds the centre channel a mono or stereo source does
   not have. It is a fixed matrix, not source separation: what lands in the
   centre is whatever the fronts have in common.
-  - **Stereo** is a mid/side **extraction**: `C = (L+R)/2`, `L' = L−C`,
-    `R' = R−C`. The centre is *moved* there, not copied there — `L'+C` is
-    exactly your original left — so dialogue plays from the centre speaker
-    alone rather than the centre plus a phantom in L/R.
-  - **Mono** is a centre-dominant **spread**: `C = M`, `L = R = M/2` (6 dB
-    down), on its own input leg, since no linear matrix on (L, R) can produce
-    both behaviours. Pre-existing projects are moved onto that leg by
-    `Film::migrate_smart_center_mono_mapping()`.
+  - **Stereo** is a partial mid/side **extraction** at a mix angle (Off 0°,
+    Soft 30°, Hard 45°): `C = sqrt(2) * sin(t) * (L+R)/2`, taken back out of L
+    and R (`L' = L - (1 - cos t) * (L+R)/2`), so the pair's loudness is
+    unchanged at every setting. Off passes stereo through untouched.
+  - **Mono** plays from the **centre speaker alone**: `C = M`, L and R silent,
+    at every setting of the mix angle, on its own input leg (a mono signal on
+    the L/R legs would run the stereo matrix instead). It is not spread over
+    the three fronts: identical waveforms from speakers at different
+    distances comb-filter at every seat. Pre-existing projects are moved onto
+    that leg by `Film::migrate_smart_center_mono_mapping()`.
   - **Surrounds and the LFE are never invented from front content** and stay
     silent unless the source already has them (ISDCF Doc 4 Note 1: not every
     channel need be present). The export raises the film to ≥6 channels so the

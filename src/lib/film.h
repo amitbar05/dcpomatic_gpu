@@ -297,8 +297,8 @@ public:
 	}
 	void set_slang_audio_stats(std::vector<float> peak, std::vector<float> rms);
 	/** Move a mono source still mapped to the smart-centre upmixer's L/R legs
-	 *  onto its own leg, so an already-analysed project picks up the L/C/R
-	 *  spread. Idempotent, and only rewrites the exact pre-2026-07-25 default.
+	 *  onto its own leg, so an already-analysed project gets centre-only mono.
+	 *  Idempotent, and only rewrites the exact pre-2026-07-25 default.
 	 *  Public because the export path runs it before measuring the mix.
 	 *  @return true if a mapping was actually changed -- in which case the mix
 	 *  has changed and its measured peak is stale. */
@@ -740,12 +740,13 @@ private:
 	/** True once migrate_smart_center_mono_mapping() has run on this film.
 	 *
 	 *  The migration matches on the mapping PATTERN alone (mono in, both stereo
-	 *  legs at unity, nothing on the mono leg), and that pattern is ALSO the one
-	 *  a user sets deliberately to get cinema-correct centre-ONLY mono -- three
-	 *  clicks in the audio mapping grid, which sets exactly linear 1. Without a
-	 *  marker the migration is not idempotent against the user: it silently
-	 *  reverted that edit on every GPU export, every simplified-panel load and
-	 *  every content import, and wrote the revert into metadata.xml.
+	 *  legs at unity, nothing on the mono leg), and that pattern is also one a
+	 *  user can set deliberately by hand -- three clicks in the audio mapping
+	 *  grid, which sets exactly linear 1 -- to run a mono source through the
+	 *  stereo matrix as an L/R phantom.  Without a marker the migration is
+	 *  not idempotent against the user: it silently reverted that edit on
+	 *  every GPU export, every simplified-panel load and every content
+	 *  import, and wrote the revert into metadata.xml.
 	 *
 	 *  Defaults to false for a metadata.xml that predates it, so genuinely old
 	 *  projects still get migrated exactly once. */
