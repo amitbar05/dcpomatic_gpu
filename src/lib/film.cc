@@ -155,8 +155,13 @@ static constexpr char info_dir[] = "info";
  * VideoContent scale expressed just as "guess" or "custom"
  * 38 -> 39
  * Fade{In,Out} -> VideoFade{In,Out}
+ * 39 -> 40
+ * ReencodeJ2K -> ReuseBehaviour
+ *
+ * Bumped to 64 for 2.20.x branch
+ * ReelType is now a string, not a number.
  */
-int const Film::current_state_version = 39;
+int const Film::current_state_version = 64;
 
 
 /** Construct a Film object in a given directory.
@@ -188,11 +193,11 @@ Film::Film(optional<boost::filesystem::path> dir)
 	, _sequence(true)
 	, _interop(Config::instance()->default_interop())
 	, _video_encoding(VideoEncoding::JPEG2000)
-	, _limit_to_smpte_bv20(false)
+	, _smpte_profile(dcp::Profile::SMPTE_BV21)
 	, _audio_processor(0)
 	, _reel_type(ReelType::SINGLE)
 	, _reel_length(2000000000)
-	, _reencode_j2k(false)
+	, _reuse_behaviour(ReuseBehaviour::RE_WRAP)
 	, _user_explicit_video_frame_rate(false)
 	, _user_explicit_container(false)
 	, _user_explicit_resolution(false)
@@ -282,10 +287,16 @@ Film::video_identifier() const
 		}
 	} else {
 		s += "_S";
-		if (_limit_to_smpte_bv20) {
+		switch (_smpte_profile) {
+		case dcp::Profile::SMPTE_A:
+			s += "_LA";
+			break;
+		case dcp::Profile::SMPTE_BV20:
 			s += "_L20";
-		} else {
+			break;
+		case dcp::Profile::SMPTE_BV21:
 			s += "_L21";
+			break;
 		}
 	}
 
@@ -293,8 +304,13 @@ Film::video_identifier() const
 		s += "_3D";
 	}
 
-	if (_reencode_j2k) {
+	switch (_reuse_behaviour) {
+	case ReuseBehaviour::RE_ENCODE:
 		s += "_R";
+		break;
+	case ReuseBehaviour::RE_WRAP:
+	case ReuseBehaviour::COPY:
+		break;
 	}
 
 #ifdef DCPOMATIC_SLANG
@@ -425,7 +441,7 @@ Film::subtitle_analysis_path(shared_ptr<const Content> content) const
 void
 Film::send_dcp_to_tms()
 {
-	JobManager::instance()->add(make_shared<UploadJob>(shared_from_this()));
+	JobManager::instance()->add(make_shared<UploadJob>(dir(dcp_name())));
 }
 
 shared_ptr<xmlpp::Document>
@@ -502,7 +518,7 @@ Film::metadata(bool with_content_paths) const
 	cxml::add_text_child(root, "Sequence", _sequence ? "1" : "0");
 	cxml::add_text_child(root, "Interop", _interop ? "1" : "0");
 	cxml::add_text_child(root, "VideoEncoding", video_encoding_to_string(_video_encoding));
-	cxml::add_text_child(root, "LimitToSMPTEBv20", _limit_to_smpte_bv20 ? "1" : "0");
+	cxml::add_text_child(root, "SMPTEProfile", dcp::profile_to_string(_smpte_profile));
 	/* We don't need this any more, but writing it makes the metadata backwards compatible */
 	cxml::add_text_child(root, "Encrypted", encrypted() ? "1" : "0");
 	cxml::add_text_child(root, "EncryptPicture", _encrypt_picture ? "1" : "0");
@@ -513,12 +529,12 @@ Film::metadata(bool with_content_paths) const
 	if (_audio_processor) {
 		cxml::add_text_child(root, "AudioProcessor", _audio_processor->id());
 	}
-	cxml::add_text_child(root, "ReelType", fmt::to_string(static_cast<int>(_reel_type)));
+	cxml::add_text_child(root, "ReelType", reel_type_to_string(_reel_type));
 	cxml::add_text_child(root, "ReelLength", fmt::to_string(_reel_length));
 	for (auto boundary: _custom_reel_boundaries) {
 		cxml::add_text_child(root, "CustomReelBoundary", fmt::to_string(boundary.get()));
 	}
-	cxml::add_text_child(root, "ReencodeJ2K", _reencode_j2k ? "1" : "0");
+	cxml::add_text_child(root, "ReuseBehaviour", dcpomatic::film::reuse_behaviour_to_string(_reuse_behaviour));
 	cxml::add_text_child(root, "UserExplicitVideoFrameRate", _user_explicit_video_frame_rate ? "1" : "0");
 	for (auto const& marker: _markers) {
 		auto m = cxml::add_child(root, "Marker");
@@ -730,7 +746,12 @@ Film::read_metadata(optional<boost::filesystem::path> path)
 	if (auto encoding = f.optional_string_child("VideoEncoding")) {
 		_video_encoding = string_to_video_encoding(*encoding);
 	}
-	_limit_to_smpte_bv20 = f.optional_bool_child("LimitToSMPTEBv20").get_value_or(false);
+	if (f.optional_bool_child("LimitToSMPTEBv20").get_value_or(false)) {
+		_smpte_profile = dcp::Profile::SMPTE_BV20;
+	}
+	if (auto profile = f.optional_string_child("SMPTEProfile")) {
+		_smpte_profile = dcp::string_to_profile(*profile);
+	}
 	_key = dcp::Key(f.string_child("Key"));
 	_context_id = f.optional_string_child("ContextID").get_value_or(dcp::make_uuid());
 
@@ -777,12 +798,22 @@ Film::read_metadata(optional<boost::filesystem::path> path)
 		f.optional_bool_child("SlangMonoMappingMigrated").get_value_or(false);
 #endif
 
-	_reel_type = static_cast<ReelType>(f.optional_number_child<int>("ReelType").get_value_or(static_cast<int>(ReelType::SINGLE)));
+	if (_state_version >= 64) {
+		_reel_type = string_to_reel_type(f.string_child("ReelType"));
+	} else {
+		_reel_type = static_cast<ReelType>(f.optional_number_child<int>("ReelType").get_value_or(static_cast<int>(ReelType::SINGLE)));
+	}
+
 	_reel_length = f.optional_number_child<int64_t>("ReelLength").get_value_or(2000000000);
 	for (auto boundary: f.node_children("CustomReelBoundary")) {
 		_custom_reel_boundaries.push_back(DCPTime(raw_convert<int64_t>(boundary->content())));
 	}
-	_reencode_j2k = f.optional_bool_child("ReencodeJ2K").get_value_or(false);
+	if (auto behaviour = f.optional_string_child("ReuseBehaviour")) {
+		_reuse_behaviour = dcpomatic::film::reuse_behaviour_from_string(*behaviour);
+	}
+	if (f.optional_bool_child("ReencodeJ2K").get_value_or(false)) {
+		_reuse_behaviour = ReuseBehaviour::RE_ENCODE;
+	}
 	_user_explicit_video_frame_rate = f.optional_bool_child("UserExplicitVideoFrameRate").get_value_or(false);
 
 	for (auto i: f.node_children("Marker")) {
@@ -1541,10 +1572,10 @@ Film::set_video_encoding(VideoEncoding encoding)
 
 
 void
-Film::set_limit_to_smpte_bv20(bool limit)
+Film::set_smpte_profile(dcp::Profile profile)
 {
-	FilmChangeSignaller ch(this, FilmProperty::LIMIT_TO_SMPTE_BV20);
-	_limit_to_smpte_bv20 = limit;
+	FilmChangeSignaller ch(this, FilmProperty::SMPTE_PROFILE);
+	_smpte_profile = profile;
 }
 
 
@@ -1612,10 +1643,10 @@ Film::set_custom_reel_boundaries(vector<DCPTime> boundaries)
 
 
 void
-Film::set_reencode_j2k(bool r)
+Film::set_reuse_behaviour(ReuseBehaviour behaviour)
 {
-	FilmChangeSignaller ch(this, FilmProperty::REENCODE_J2K);
-	_reencode_j2k = r;
+	FilmChangeSignaller ch(this, FilmProperty::REUSE_BEHAVIOUR);
+	_reuse_behaviour = behaviour;
 }
 
 void
@@ -1770,7 +1801,11 @@ Film::examine_and_add_content(vector<shared_ptr<Content>> const& content, bool d
 		run_ffprobe(content[0]->path(0), file("ffprobe.log"));
 	}
 
-	auto j = make_shared<ExamineContentJob>(shared_from_this(), content, false);
+	auto j = make_shared<ExamineContentJob>(content, false);
+#ifdef DCPOMATIC_SLANG
+	/* Remembered for started_examine_job(). */
+	_examine_jobs.push_back(j);
+#endif
 
 	vector<weak_ptr<Content>> weak_content;
 	for (auto i: content) {
@@ -1849,6 +1884,7 @@ Film::maybe_add_content(weak_ptr<Job> j, vector<weak_ptr<Content>> const& weak_c
 	}
 }
 
+
 void
 Film::add_content(vector<shared_ptr<Content>> const& content)
 {
@@ -1856,6 +1892,8 @@ Film::add_content(vector<shared_ptr<Content>> const& content)
 	bool mapped_to_seven_one = false;
 
 	for (auto c: content) {
+		c->prepare_for_add_to_film(shared_from_this());
+
 		if (_template_film) {
 			/* Take settings from the first piece of content of c's type in _template */
 			for (auto i: _template_film->content()) {
@@ -1928,6 +1966,29 @@ Film::maybe_match_source_bitrate()
 		connection, bind(&Film::slang_bitrate_probe_finished, this, _1, weak_ptr<SlangBitrateProbeJob>(probe_job))
 		);
 	_job_connections.push_back(connection);
+}
+
+
+/** Job no longer knows its film (upstream 2.19 made Job film-less), so the
+ *  film keeps the list itself; the Slang simple screen walks JobManager::get()
+ *  and asks this to tell its own film's jobs from another window's.
+ */
+bool
+Film::started_examine_job(shared_ptr<const Job> job)
+{
+	/* Expired entries go as we pass, so the list never grows past this
+	 *  session's content adds. */
+	_examine_jobs.erase(
+		std::remove_if(
+			_examine_jobs.begin(), _examine_jobs.end(),
+			[](weak_ptr<Job> const& j) { return j.expired(); }
+			),
+		_examine_jobs.end()
+		);
+	return std::find_if(
+		_examine_jobs.begin(), _examine_jobs.end(),
+		[job](weak_ptr<Job> const& j) { return j.lock() == job; }
+		) != _examine_jobs.end();
 }
 
 
@@ -3442,5 +3503,93 @@ Film::possible_reel_types() const
 	}
 
 	return { ReelType::SINGLE, ReelType::BY_VIDEO_CONTENT, ReelType::BY_LENGTH, ReelType::CUSTOM };
+}
+
+
+vector<DCPAsset>
+Film::reusable_dcp_assets() const
+{
+	if (_reuse_behaviour != ReuseBehaviour::COPY) {
+		return {};
+	}
+
+	auto const film_reels = reels();
+	vector<DCPAsset> reusable;
+
+	auto overlapping_content = [this](dcpomatic::DCPTimePeriod period) {
+		vector<shared_ptr<const Content>> overlaps;
+		auto const film_content = content();
+		std::copy_if(
+			film_content.begin(),
+			film_content.end(),
+			std::back_inserter(overlaps),
+			[this, period](shared_ptr<const Content> c) {
+				return static_cast<bool>(c->period(shared_from_this()).overlap(period));
+			});
+		return overlaps;
+	};
+
+	auto video_is_reusable = [](shared_ptr<const DCPContent> dcp, vector<shared_ptr<const Content>> const& overlaps) {
+		/* Check that none of the texts in any of the overlaps are burnt-in */
+		return std::none_of(overlaps.begin(), overlaps.end(), [dcp](shared_ptr<const Content> c) {
+			return c != dcp && std::any_of(c->text.begin(), c->text.end(), [](shared_ptr<const TextContent> tc) {
+				return tc->use() && tc->burn();
+			});
+		});
+	};
+
+	auto audio_is_reusable = [this](shared_ptr<const DCPContent> dcp, vector<shared_ptr<const Content>> const& overlaps) {
+		if (dcp->audio->mapping().input_channels() != audio_channels()) {
+			return false;
+		}
+		if (!dcp->audio->mapping().mapped_one_to_one()) {
+			return false;
+		}
+		return std::none_of(overlaps.begin(), overlaps.end(), [dcp](shared_ptr<const Content> c) {
+			return c != dcp && c->audio && c->audio->mapping().mapped_output_channels().size() > 0;
+		});
+	};
+
+	auto text_is_reusable = [](shared_ptr<const DCPContent> dcp, vector<shared_ptr<const Content>> const& overlaps) {
+		return std::none_of(overlaps.begin(), overlaps.end(), [dcp](shared_ptr<const Content> c) {
+			return c != dcp && std::any_of(c->text.begin(), c->text.end(), [](shared_ptr<const TextContent> tc) {
+				return tc->use() && !tc->burn();
+			});
+		});
+	};
+
+	for (auto i: content()) {
+		if (auto dcp = dynamic_pointer_cast<DCPContent>(i)) {
+			if ((dcp->standard() == dcp::Standard::INTEROP) != interop()) {
+				continue;
+			}
+			for (auto asset: dcp->assets(shared_from_this())) {
+				if (std::find(film_reels.begin(), film_reels.end(), asset.period()) == film_reels.end()) {
+					/* The asset's period does not match any reel in the DCP we will make */
+					continue;
+				}
+				auto overlaps = overlapping_content(asset.period());
+				switch (asset.type()) {
+				case DCPAsset::Type::VIDEO:
+					if (video_is_reusable(dcp, overlaps)) {
+						reusable.push_back(asset);
+					}
+					break;
+				case DCPAsset::Type::AUDIO:
+					if (audio_is_reusable(dcp, overlaps)) {
+						reusable.push_back(asset);
+					}
+					break;
+				case DCPAsset::Type::TEXT:
+					if (text_is_reusable(dcp, overlaps)) {
+						reusable.push_back(asset);
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	return reusable;
 }
 

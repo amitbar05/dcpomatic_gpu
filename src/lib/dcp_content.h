@@ -29,6 +29,7 @@
 
 
 #include "content.h"
+#include "dcp_asset.h"
 #include "enum_indexed_vector.h"
 #include "resolution.h"
 #include "video_encoding.h"
@@ -75,7 +76,8 @@ public:
 	dcpomatic::DCPTime full_length(std::shared_ptr<const Film> film) const override;
 	dcpomatic::DCPTime approximate_length() const override;
 
-	void examine(std::shared_ptr<const Film> film, std::shared_ptr<Job>, bool tolerant) override;
+	void examine(std::shared_ptr<Job>, bool tolerant) override;
+	void prepare_for_add_to_film(std::shared_ptr<const Film> film) override;
 	std::string summary() const override;
 	std::string technical_summary() const override;
 
@@ -175,6 +177,11 @@ public:
 
 	void set_cpl(std::string id);
 
+	std::vector<std::string> cpls() const {
+		boost::mutex::scoped_lock lm(_mutex);
+		return _cpls;
+	}
+
 	boost::optional<std::string> cpl() const {
 		boost::mutex::scoped_lock lm(_mutex);
 		return _cpl;
@@ -270,6 +277,8 @@ public:
 
 	std::list<dcpomatic::DCPTimePeriod> reels(std::shared_ptr<const Film> film) const;
 
+	std::vector<DCPAsset> assets(std::shared_ptr<const Film> film) const;
+
 private:
 	friend struct reels_test5;
 
@@ -312,6 +321,7 @@ private:
 	boost::optional<VideoEncoding> _video_encoding;
 	boost::optional<dcp::ContentKind> _content_kind;
 	bool _three_d;
+	std::vector<std::string> _cpls;
 	/** ID of the CPL to use; older metadata might not specify this: in that case
 	 *  just use the only CPL.
 	 */

@@ -137,6 +137,7 @@ sources = """
           password_entry.cc
           player_config_dialog.cc
           player_information.cc
+          player_frame.cc
           player_stress_tester.cc
           playhead_to_timecode_dialog.cc
           playhead_to_frame_dialog.cc
@@ -170,7 +171,7 @@ sources = """
           slang_simple_settings_dialog.cc
           smpte_metadata_dialog.cc
           sound_preferences_page.cc
-          spl_entry_dialog.cc
+          show_playlist_entry_dialog.cc
           standard_controls.cc
           static_text.cc
           subtag_list_ctrl.cc
@@ -361,6 +362,9 @@ def build(bld):
         obj.source += ' i18n_setup_osx.cc'
     obj.use = 'libdcpomatic2'
     obj.target = 'dcpomatic2-wx'
+
+    if bld.env.ENABLE_GAIL:
+        obj.uselib += 'GAIL CUDART12 CUDART13 '
 
     i18n.po_to_mo(os.path.join('src', 'wx'), 'libdcpomatic2-wx', bld)
     # Extra wxWidgets .mo file (not installed by wxWidgets apparently) that contains some

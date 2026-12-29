@@ -223,6 +223,7 @@ DCPVideo::encode_locally() const
 	auto xyz = convert_to_xyz(_frame);
 	int noise_amount = 2;
 	int pixel_skip = 16;
+	auto const metal = Config::instance()->enable_gpu() && Config::instance()->gpu_library() == GPULibrary::METAL;
 	while (true) {
 		enc = dcp::compress_j2k(
 			xyz,
@@ -230,7 +231,8 @@ DCPVideo::encode_locally() const
 			_frames_per_second,
 			_frame->eyes() == Eyes::LEFT || _frame->eyes() == Eyes::RIGHT,
 			_resolution == Resolution::FOUR_K,
-			comment.empty() ? "libdcp" : comment
+			comment.empty() ? "libdcp" : comment,
+			metal
 		);
 
 		if (enc.size() >= minimum_size) {
@@ -310,8 +312,13 @@ DCPVideo::encode_remotely(EncodeServerDescription serv, int timeout) const
 
 		/* Send XML metadata */
 		auto xml = doc.write_to_string("UTF-8");
+#ifdef DCPOMATIC_XMLPP_5
+		socket->write(xml.length() + 1);
+		socket->write((uint8_t *) xml.c_str(), xml.length() + 1);
+#else
 		socket->write(xml.bytes() + 1);
 		socket->write((uint8_t *) xml.c_str(), xml.bytes() + 1);
+#endif
 
 		/* Send binary data */
 		LOG_TIMING("start-remote-send thread={}", thread_id());
@@ -366,3 +373,11 @@ DCPVideo::same(shared_ptr<const DCPVideo> other) const
 
 	return _frame->same(other->_frame);
 }
+
+
+bool
+DCPVideo::has_colour_conversion() const
+{
+	return static_cast<bool>(_frame->colour_conversion());
+}
+

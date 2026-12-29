@@ -60,20 +60,16 @@ def options(opt):
     opt.add_option('--target-windows-64', action='store_true', default=False, help='set up to do a cross-compile for Windows 64-bit')
     opt.add_option('--target-windows-32', action='store_true', default=False, help='set up to do a cross-compile for Windows 32-bit')
     opt.add_option('--static-dcpomatic',  action='store_true', default=False, help='link to components of DCP-o-matic statically')
-    opt.add_option('--static-boost',      action='store_true', default=False, help='link statically to Boost')
     opt.add_option('--static-wxwidgets',  action='store_true', default=False, help='link statically to wxWidgets')
     opt.add_option('--static-ffmpeg',     action='store_true', default=False, help='link statically to FFmpeg')
-    opt.add_option('--static-xmlpp',      action='store_true', default=False, help='link statically to libxml++')
     opt.add_option('--static-xmlsec',     action='store_true', default=False, help='link statically to xmlsec')
-    opt.add_option('--static-ssh',        action='store_true', default=False, help='link statically to libssh')
     opt.add_option('--static-cxml',       action='store_true', default=False, help='link statically to libcxml')
     opt.add_option('--static-dcp',        action='store_true', default=False, help='link statically to libdcp')
     opt.add_option('--static-sub',        action='store_true', default=False, help='link statically to libsub')
-    opt.add_option('--static-curl',       action='store_true', default=False, help='link statically to libcurl')
-    opt.add_option('--workaround-gssapi', action='store_true', default=False, help='link to gssapi_krb5')
     opt.add_option('--workaround-mutter', action='store_true', default=False, help='work around window maximising bug on (e.g.) Ubuntu 24.04')
     opt.add_option('--use-lld',           action='store_true', default=False, help='use lld linker')
     opt.add_option('--enable-disk',       action='store_true', default=False, help='build dcpomatic2_disk tool; requires Boost process, lwext4 and nanomsg libraries')
+    opt.add_option('--enable-gail',       action='store_true', default=False, help='build with support for gail J2K encoder')
     opt.add_option('--enable-grok',       action='store_true', default=False, help='build with support for grok J2K encoder')
     opt.add_option('--warnings-are-errors', action='store_true', default=False, help='build with -Werror')
     opt.add_option('--wx-config',         help='path to wx-config')
@@ -110,16 +106,10 @@ def configure(conf):
 
     if vars(conf.options)['c++17']:
         cpp_std = '17'
-        conf.env.XMLPP_API = '4.0'
-        conf.env.PANGOMM_API = '2.48'
-        conf.env.CAIROMM_API = '1.16'
-        conf.env.GLIBMM_API = '2.68'
+        try_xmlpp_api = ['5.0', '4.0']
     else:
         cpp_std = '11'
-        conf.env.XMLPP_API = '2.6'
-        conf.env.PANGOMM_API = '1.4'
-        conf.env.CAIROMM_API = '1.0'
-        conf.env.GLIBMM_API = '2.4'
+        try_xmlpp_api = ['2.6']
 
     # Save conf.options that we need elsewhere in conf.env
     conf.env.DISABLE_GUI = conf.options.disable_gui
@@ -132,6 +122,7 @@ def configure(conf):
     conf.env.DEBUG = conf.options.enable_debug
     conf.env.STATIC_DCPOMATIC = conf.options.static_dcpomatic
     conf.env.ENABLE_DISK = conf.options.enable_disk
+    conf.env.ENABLE_GAIL = conf.options.enable_gail
     conf.env.ENABLE_GROK = conf.options.enable_grok
     if conf.options.destdir == '':
         conf.env.INSTALL_PREFIX = conf.options.prefix
@@ -194,6 +185,9 @@ def configure(conf):
     if conf.options.enable_disk:
         conf.env.append_value('CXXFLAGS', '-DDCPOMATIC_DISK')
 
+    if conf.options.enable_gail:
+        conf.env.append_value('CXXFLAGS', '-DDCPOMATIC_GAIL')
+
     if conf.options.enable_grok:
         conf.env.append_value('CXXFLAGS', '-DDCPOMATIC_GROK')
 
@@ -226,6 +220,10 @@ def configure(conf):
         conf.env.append_value('CXXFLAGS', '-DBOOST_USE_WINDOWS_H')
         conf.env.append_value('CXXFLAGS', '-DBOOST_THREAD_PROVIDES_GENERIC_SHARED_MUTEX_ON_WIN')
         conf.env.append_value('CXXFLAGS', '-Wcast-align')
+        conf.env.append_value('CXXFLAGS', '-DUNICODE=1')
+        conf.env.append_value('CXXFLAGS', '-D_UNICODE=1')
+        # The v2.19.x boost needs this
+        conf.env.append_value('CXXFLAGS', '-D_WIN32_WINNT=0x0602')
         wxrc = os.popen('wx-config --rescomp').read().split()[1:]
         conf.env.append_value('WINRCFLAGS', wxrc)
         if conf.options.enable_debug:
@@ -286,11 +284,7 @@ def configure(conf):
             msg += ' >= %s' % minimum_version
         conf.check_cfg(package=package, args=args, uselib_store=uselib_store, mandatory=mandatory, msg=msg)
 
-    if conf.options.static_curl:
-        conf.env.STLIB_CURL = ['curl']
-        conf.env.LIB_CURL = ['ssh2', 'idn']
-    else:
-        conf.check_cfg(package='libcurl', args='libcurl >= 7.19.1 --cflags --libs', uselib_store='CURL', mandatory=True)
+    conf.check_cfg(package='libcurl', args='libcurl >= 7.19.1 --cflags --libs', uselib_store='CURL', mandatory=True)
 
     if conf.check_cfg(package='icu-i18n icu-uc', args='--cflags --libs', uselib_store='ICU', mandatory=False) is None:
         if conf.check_cfg(package='icu', args='--cflags --libs', uselib_store='ICU', mandatory=False) is None:
@@ -369,10 +363,23 @@ def configure(conf):
                    )
 
     conf.check_cfg(package='fontconfig', args='--cflags --libs', uselib_store='FONTCONFIG', mandatory=True)
-    conf.check_cfg(package='pangomm-' + conf.env.PANGOMM_API, args='--cflags --libs', uselib_store='PANGOMM', mandatory=True)
-    conf.check_cfg(package='cairomm-' + conf.env.CAIROMM_API, args='--cflags --libs', uselib_store='CAIROMM', mandatory=True)
+    # Follow the libxml++ choice: with 2.6 (no --c++17) glibmm-2.4 is the API in
+    # use, and where both glibmm API directories are installed the one named in
+    # libdcp's cflags wins #include <glibmm.h>, so pangomm-2.48's giomm headers
+    # cannot compile against it.  Prefer the older APIs in that case.
+    old_glibmm_api = try_xmlpp_api[0] == '2.6'
+    for api in (('1.4', '2.48') if old_glibmm_api else ('2.48', '1.4')):
+        if conf.check_cfg(package='pangomm-' + api, args='--cflags --libs', uselib_store='PANGOMM', mandatory=api == '1.4'):
+            break
+    for api in (('1.0', '1.16') if old_glibmm_api else ('1.16', '1.0')):
+        if conf.check_cfg(package='cairomm-' + api, args='--cflags --libs', uselib_store='CAIROMM', mandatory=api == '1.0'):
+            break
     conf.check_cfg(package='leqm_nrt', args='--cflags --libs', uselib_store='LEQM_NRT', mandatory=True)
     conf.check_cfg(package='libttf-1.0', args='--cflags --libs', uselib_store='TTF', mandatory=True)
+    if conf.options.enable_gail:
+        conf.check_cfg(package='gail', args='--cflags --libs', uselib_store='GAIL', mandatory=True)
+        conf.check_cfg(package='cudart-12.9', args='--cflags --libs', uselib_store='CUDART12', mandatory=False)
+        conf.check_cfg(package='cudart-13.5', args='--cflags --libs', uselib_store='CUDART13', mandatory=False)
 
     if conf.options.static_cxml:
         conf.check_cfg(package='libcxml', args='libcxml >= 0.17.0 --cflags', uselib_store='CXML', mandatory=True)
@@ -380,22 +387,22 @@ def configure(conf):
     else:
         conf.check_cfg(package='libcxml', args='libcxml >= 0.16.0 --cflags --libs', uselib_store='CXML', mandatory=True)
 
-    if conf.options.static_ssh:
-        conf.env.STLIB_SSH = ['ssh']
-        if conf.options.workaround_gssapi:
-            conf.env.LIB_SSH = ['gssapi_krb5']
-    else:
-        conf.check_cxx(fragment="""
-                               #include <libssh/libssh.h>\n
-                               int main () {\n
-                               ssh_new ();\n
-                               return 0;\n
-                               }
-                               """,
-                      msg='Checking for library libssh',
-                      mandatory=True,
-                      lib='ssh',
-                      uselib_store='SSH')
+    conf.check_cxx(fragment="""
+                           #include <libssh/libssh.h>\n
+                           int main () {\n
+                           ssh_new ();\n
+                           return 0;\n
+                           }
+                           """,
+                  msg='Checking for library libssh',
+                  mandatory=True,
+                  lib='ssh',
+                  uselib_store='SSH')
+
+    for api in ('2.68', '2.4'):
+        if conf.check_cfg(package='glibmm-' + api, mandatory=api == '2.4'):
+            conf.env.GLIBMM_API = api
+            break
 
     if conf.options.static_dcp:
         check_via_pkg_config(conf, 'libdcp-1.0', 'DCP', mandatory=True, static=True, minimum_version=libdcp_version)
@@ -414,11 +421,13 @@ def configure(conf):
         conf.check_cfg(package='libsub-1.0', args='libsub-1.0 >= %s --cflags --libs' % libsub_version, uselib_store='SUB', mandatory=True)
         conf.env.DEFINES_SUB = [f.replace('\\', '') for f in conf.env.DEFINES_SUB]
 
-    if conf.options.static_xmlpp:
-        conf.env.STLIB_XMLPP = ['xml++-' + conf.env.XMLPP_API]
-        conf.env.LIB_XMLPP = ['xml2']
-    else:
-        conf.check_cfg(package='libxml++-' + conf.env.XMLPP_API, args='--cflags --libs', uselib_store='XMLPP', mandatory=True)
+    for api in try_xmlpp_api:
+        if conf.check_cfg(package='libxml++-' + api, args='--cflags --libs', uselib_store='XMLPP', mandatory=api == try_xmlpp_api[-1]):
+            conf.env.XMLPP_API = api
+            break
+
+    if conf.env.XMLPP_API == '5.0':
+        conf.env.append_value('CXXFLAGS', ['-DDCPOMATIC_XMLPP_5'])
 
     if conf.options.static_xmlsec:
         if conf.check_cxx(lib='xmlsec1-openssl', mandatory=False):
@@ -462,7 +471,7 @@ def configure(conf):
             conf.env.LIB_NANOMSG.append('anl')
 
     if conf.options.static_ffmpeg:
-        names = ['avformat', 'avfilter', 'avcodec', 'avutil', 'swscale', 'postproc', 'swresample']
+        names = ['avformat', 'avfilter', 'avcodec', 'avutil', 'swscale', 'swresample']
         for name in names:
             static = subprocess.Popen(shlex.split('pkg-config --static --libs lib%s' % name), stdout=subprocess.PIPE).communicate()[0].decode('utf-8')
             libs = []
@@ -490,10 +499,6 @@ def configure(conf):
         conf.check_cfg(package='libavcodec', args='--cflags --libs', uselib_store='AVCODEC', mandatory=True)
         conf.check_cfg(package='libavutil', args='--cflags --libs', uselib_store='AVUTIL', mandatory=True)
         conf.check_cfg(package='libswscale', args='--cflags --libs', uselib_store='SWSCALE', mandatory=True)
-        # Use a lack of libpostproc as a sign that we are on FFmpeg 8
-        # We need this check while we're using ffmpeg 7 and arch already switched to 8
-        if conf.check_cfg(package='libpostproc', args='--cflags --libs', uselib_store='POSTPROC', mandatory=False) is None:
-            conf.env.append_value('CXXFLAGS', '-DDCPOMATIC_FFMPEG_8')
 
         conf.check_cfg(package='libswresample', args='--cflags --libs', uselib_store='SWRESAMPLE', mandatory=True)
 
@@ -563,117 +568,112 @@ def configure(conf):
     boost_version = ('1.45', '104500') if conf.env.TARGET_LINUX else ('1.61', '106800')
 
     # Boost
-    if conf.options.static_boost:
-        conf.env.STLIB_BOOST_THREAD = ['boost_thread']
-        conf.env.STLIB_BOOST_FILESYSTEM = ['boost_filesystem%s' % boost_lib_suffix]
-        conf.env.STLIB_BOOST_DATETIME = boost_libs('date_time')
-        conf.env.STLIB_BOOST_SIGNALS2 = ['boost_signals2']
-        conf.env.STLIB_BOOST_SYSTEM = ['boost_system']
-        conf.env.STLIB_BOOST_REGEX = ['boost_regex']
-    else:
-        conf.check_cxx(fragment="""
-                            #include <boost/version.hpp>\n
-                            #if BOOST_VERSION < %s\n
-                            #error boost too old\n
-                            #endif\n
-                            int main(void) { return 0; }\n
-                            """ % boost_version[1],
-                       mandatory=True,
-                       msg='Checking for boost library >= %s' % boost_version[0],
-                       okmsg='yes',
-                       errmsg='too old\nPlease install boost version %s or higher.' % boost_version[0])
+    conf.check_cxx(fragment="""
+                        #include <boost/version.hpp>\n
+                        #if BOOST_VERSION < %s\n
+                        #error boost too old\n
+                        #endif\n
+                        int main(void) { return 0; }\n
+                        """ % boost_version[1],
+                   mandatory=True,
+                   msg='Checking for boost library >= %s' % boost_version[0],
+                   okmsg='yes',
+                   errmsg='too old\nPlease install boost version %s or higher.' % boost_version[0])
 
-        conf.check_cxx(fragment="""
-    			    #include <boost/thread.hpp>\n
-			    int main() { boost::thread t; }\n
-			    """,
-                       msg='Checking for boost threading library',
-                       lib=boost_libs('thread'),
-                       uselib_store='BOOST_THREAD')
+    conf.check_cxx(fragment="""
+               #include <boost/thread.hpp>\n
+               int main() { boost::thread t; }\n
+               """,
+                   msg='Checking for boost threading library',
+                   lib=boost_libs('thread'),
+                   uselib_store='BOOST_THREAD')
 
-        conf.check_cxx(fragment="""
-    			    #include <boost/filesystem.hpp>\n
-    			    int main() { boost::filesystem::copy_file ("a", "b"); }\n
-			    """,
-                       msg='Checking for boost filesystem library',
-                       lib=boost_libs('filesystem'),
-                       uselib_store='BOOST_FILESYSTEM')
+    conf.check_cxx(fragment="""
+               #include <boost/filesystem.hpp>\n
+               int main() { boost::filesystem::copy_file ("a", "b"); }\n
+               """,
+                   msg='Checking for boost filesystem library',
+                   lib=boost_libs('filesystem'),
+                   uselib_store='BOOST_FILESYSTEM')
 
-        conf.check_cxx(fragment="""
-    			    #include <boost/date_time.hpp>\n
-    			    int main() { boost::gregorian::day_clock::local_day(); }\n
-			    """,
-                       msg='Checking for boost datetime library',
-                       lib=boost_libs('date_time'),
-                       uselib_store='BOOST_DATETIME')
+    conf.check_cxx(fragment="""
+               #include <boost/date_time.hpp>\n
+               int main() { boost::gregorian::day_clock::local_day(); }\n
+               """,
+                   msg='Checking for boost datetime library',
+                   lib=boost_libs('date_time'),
+                   uselib_store='BOOST_DATETIME')
 
-        conf.check_cxx(fragment="""
-    			    #include <boost/signals2.hpp>\n
-    			    int main() { boost::signals2::signal<void (int)> x; }\n
-			    """,
-                       msg='Checking for boost signals2 library',
+    conf.check_cxx(fragment="""
+               _Pragma("GCC diagnostic ignored \\"-Wunused-parameter\\"")
+               #include <boost/signals2.hpp>\n
+               int main() { boost::signals2::signal<void (int)> x; }\n
+               """,
+                   msg='Checking for boost signals2 library',
+                   cxxflags='-Wno-unused-parameter',
+                   uselib_store='BOOST_SIGNALS2')
+
+    conf.check_cxx(fragment="""
+               #include <boost/regex.hpp>\n
+               int main() { boost::regex re ("foo"); }\n
+               """,
+                   msg='Checking for boost regex library',
+                   lib=['boost_regex%s' % boost_lib_suffix],
+                   uselib_store='BOOST_REGEX')
+
+    if conf.options.enable_disk or not conf.options.disable_tests:
+        deps = []
+        if boost_system:
+            deps.append('boost_system%s' % boost_lib_suffix)
+        if conf.env.TARGET_WINDOWS_64 or conf.env.TARGET_WINDOWS_32:
+            deps.append('ws2_32')
+            deps.append('boost_filesystem%s' % boost_lib_suffix)
+        v1 = conf.check_cxx(fragment="""
+                            #include <boost/process.hpp>\n
+                            int main() { new boost::process::child("foo"); }\n
+                            """,
                        cxxflags='-Wno-unused-parameter',
-                       uselib_store='BOOST_SIGNALS2')
-
-        conf.check_cxx(fragment="""
-    			    #include <boost/regex.hpp>\n
-    			    int main() { boost::regex re ("foo"); }\n
-			    """,
-                       msg='Checking for boost regex library',
-                       lib=['boost_regex%s' % boost_lib_suffix],
-                       uselib_store='BOOST_REGEX')
-
-        if conf.options.enable_disk or not conf.options.disable_tests:
-            deps = []
-            if boost_system:
-                deps.append('boost_system%s' % boost_lib_suffix)
-            if conf.env.TARGET_WINDOWS_64 or conf.env.TARGET_WINDOWS_32:
-                deps.append('ws2_32')
-                deps.append('boost_filesystem%s' % boost_lib_suffix)
-            v1 = conf.check_cxx(fragment="""
-                                #include <boost/process.hpp>\n
-                                int main() { new boost::process::child("foo"); }\n
-                                """,
+                       msg='Checking for boost process library v1',
+                       lib=deps,
+                       define_name='DCPOMATIC_BOOST_PROCESS_V1',
+                       uselib_store='BOOST_PROCESS',
+                       mandatory=False)
+        if v1 is None:
+            deps.append('boost_process%s' % boost_lib_suffix)
+            conf.check_cxx(fragment="""
+                                    #include <boost/process.hpp>\n
+                                    int main() { boost::asio::io_context ctx; new boost::process::v2::process(ctx, "foo", {}); }\n
+                                    """,
                            cxxflags='-Wno-unused-parameter',
-                           msg='Checking for boost process library v1',
+                           msg='Checking for boost process library v2',
                            lib=deps,
-                           define_name='DCPOMATIC_BOOST_PROCESS_V1',
-                           uselib_store='BOOST_PROCESS',
-                           mandatory=False)
-            if v1 is None:
-                deps.append('boost_process%s' % boost_lib_suffix)
-                conf.check_cxx(fragment="""
-                                        #include <boost/process.hpp>\n
-                                        int main() { boost::asio::io_context ctx; new boost::process::v2::process(ctx, "foo", {}); }\n
-                                        """,
-                               cxxflags='-Wno-unused-parameter',
-                               msg='Checking for boost process library v2',
-                               lib=deps,
-                               define_name='DCPOMATIC_BOOST_PROCESS_V2',
-                               uselib_store='BOOST_PROCESS')
-        conf.check_cxx(fragment="""
-                           #include <boost/asio.hpp>
-                           int main() { boost::asio::io_context context; }
-                           """,
-                       msg='Checking for boost::asio::io_context',
-                       define_name='DCPOMATIC_HAVE_BOOST_ASIO_IO_CONTEXT',
-                       mandatory=False)
+                           define_name='DCPOMATIC_BOOST_PROCESS_V2',
+                           uselib_store='BOOST_PROCESS')
+    conf.check_cxx(fragment="""
+                       #include <boost/asio.hpp>
+                       int main() { boost::asio::io_context context; }
+                       """,
+                   msg='Checking for boost::asio::io_context',
+                   define_name='DCPOMATIC_HAVE_BOOST_ASIO_IO_CONTEXT',
+                   lib='ws2_32' if conf.env.TARGET_WINDOWS_64 or conf.env.TARGET_WINDOWS_32 else '',
+                   mandatory=False)
 
-        conf.check_cxx(fragment="""
-                           #include <boost/asio.hpp>
-                           int main() { boost::asio::ip::basic_resolver_results<boost::asio::ip::tcp> x; }
-                           """,
-                       msg='Checking for boost::asio::ip::basic_resolver_results',
-                       define_name='DCPOMATIC_HAVE_BOOST_ASIO_IP_BASIC_RESOLVER_RESULTS',
-                       mandatory=False)
+    conf.check_cxx(fragment="""
+                       #include <boost/asio.hpp>
+                       int main() { boost::asio::ip::basic_resolver_results<boost::asio::ip::tcp> x; }
+                       """,
+                   msg='Checking for boost::asio::ip::basic_resolver_results',
+                   define_name='DCPOMATIC_HAVE_BOOST_ASIO_IP_BASIC_RESOLVER_RESULTS',
+                   lib='ws2_32' if conf.env.TARGET_WINDOWS_64 or conf.env.TARGET_WINDOWS_32 else '',
+                   mandatory=False)
 
-        conf.check_cxx(fragment="""
-                           #include <boost/system/error_code.hpp>
-                           int main() { boost::system::error_code c; c.what(); }
-                           """,
-                       msg='Checking for boost::system::error_code::what()',
-                       define_name='DCPOMATIC_HAVE_BOOST_SYSTEM_ERROR_CODE_WHAT',
-                       mandatory=False)
+    conf.check_cxx(fragment="""
+                       #include <boost/system/error_code.hpp>
+                       int main() { boost::system::error_code c; c.what(); }
+                       """,
+                   msg='Checking for boost::system::error_code::what()',
+                   define_name='DCPOMATIC_HAVE_BOOST_SYSTEM_ERROR_CODE_WHAT',
+                   mandatory=False)
 
     # sqlite3: most platforms have a .pc file (but macOS not)
     if conf.check_cfg(package="sqlite3", args='--cflags --libs', uselib_store='SQLITE3', mandatory=False) is None:
@@ -693,6 +693,14 @@ def configure(conf):
                    uselib='SQLITE3',
                    define_name="DCPOMATIC_HAVE_SQLITE3_PREPARE_V3",
                    mandatory=False)
+
+    conf.check_cxx(fragment="""
+                       #include <nlohmann/json.hpp>
+                       int main() { nlohmann::json json; return 0; }
+                       """,
+                   msg='Checking for nlohmann json',
+                   uselib='JSON',
+                   mandatory=True)
 
 
     # Other stuff
@@ -728,15 +736,11 @@ def configure(conf):
         Logs.pprint('YELLOW', '\t%s: %s' % (name.ljust(25), linkage))
 
     report('DCP-o-matic libraries', conf.options.static_dcpomatic)
-    report('Boost', conf.options.static_boost)
     report('wxWidgets', conf.options.static_wxwidgets)
     report('FFmpeg', conf.options.static_ffmpeg)
-    report('libxml++', conf.options.static_xmlpp)
     report('xmlsec', conf.options.static_xmlsec)
-    report('libssh', conf.options.static_ssh)
     report('libcxml', conf.options.static_cxml)
     report('libdcp', conf.options.static_dcp)
-    report('libcurl', conf.options.static_curl)
 
     Logs.pprint('YELLOW', '')
 
@@ -756,7 +760,6 @@ def build(bld):
             bld.add_manual_dependency(bld.path.find_node(dep), bld.path.find_node('src/lib/grok/context.h'))
             bld.add_manual_dependency(bld.path.find_node(dep), bld.path.find_node('src/lib/grok/messenger.h'))
 
-        bld.add_manual_dependency(bld.path.find_node('src/wx/full_config_dialog.cc'), bld.path.find_node('src/wx/grok/gpu_config_panel.h'))
 
     # Same story for the Slang GPU integration's header-only preferences page.
     bld.add_manual_dependency(bld.path.find_node('src/wx/full_config_dialog.cc'), bld.path.find_node('src/wx/slang_gpu_config_panel.h'))

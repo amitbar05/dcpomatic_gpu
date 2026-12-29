@@ -22,6 +22,7 @@
 #include "content_view.h"
 #include "dcpomatic_button.h"
 #include "film_viewer.h"
+#include "player_frame.h"
 #include "playlist_controls.h"
 #include "static_text.h"
 #include "wx_util.h"
@@ -34,6 +35,8 @@
 #include "lib/internet.h"
 #include "lib/player_video.h"
 #include "lib/scoped_temporary.h"
+#include "lib/show_playlist.h"
+#include "lib/show_playlist_list.h"
 #include <dcp/exceptions.h>
 #include <dcp/warnings.h>
 LIBDCP_DISABLE_WARNINGS
@@ -49,12 +52,18 @@ using std::shared_ptr;
 using std::sort;
 using std::string;
 using std::vector;
+using std::weak_ptr;
 using boost::optional;
+#if BOOST_VERSION >= 106100
+using namespace boost::placeholders;
+#endif
 using namespace dcpomatic;
+using namespace dcpomatic::ui;
 
 
-PlaylistControls::PlaylistControls(wxWindow* parent, FilmViewer& viewer)
+PlaylistControls::PlaylistControls(wxWindow* parent, PlayerFrame* player, FilmViewer& viewer)
 	: Controls(parent, viewer, false)
+	, _player(player)
 	, _play_button(new Button(this, _("Play")))
 	, _pause_button(new Button(this, _("Pause")))
 	, _stop_button(new Button(this, _("Stop")))
@@ -67,26 +76,26 @@ PlaylistControls::PlaylistControls(wxWindow* parent, FilmViewer& viewer)
 	_button_sizer->Add(_stop_button, 0, wxEXPAND);
 	_button_sizer->Add(_next_button, 0, wxEXPAND);
 
-	_spl_view = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLC_REPORT | wxLC_NO_HEADER);
-	_spl_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 740);
+	_playlists_view = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLC_REPORT | wxLC_NO_HEADER);
+	_playlists_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 740);
 
 	auto left_sizer = new wxBoxSizer(wxVERTICAL);
-	auto e_sizer = new wxBoxSizer(wxHORIZONTAL);
+	auto h_sizer = new wxBoxSizer(wxHORIZONTAL);
 
 	wxFont subheading_font(*wxNORMAL_FONT);
 	subheading_font.SetWeight(wxFONTWEIGHT_BOLD);
 
-	auto spl_header = new wxBoxSizer(wxHORIZONTAL);
+	auto playlists_header = new wxBoxSizer(wxHORIZONTAL);
 	{
 		auto m = new StaticText(this, _("Playlists"));
 		m->SetFont(subheading_font);
-		spl_header->Add(m, 1, wxALIGN_CENTER_VERTICAL);
+		playlists_header->Add(m, 1, wxALIGN_CENTER_VERTICAL);
 	}
-	_refresh_spl_view = new Button(this, _("Refresh"));
-	spl_header->Add(_refresh_spl_view, 0, wxBOTTOM, DCPOMATIC_SIZER_GAP / 2);
+	_refresh_playlists_view = new Button(this, _("Refresh"));
+	playlists_header->Add(_refresh_playlists_view, 0, wxBOTTOM, DCPOMATIC_SIZER_GAP / 2);
 
-	left_sizer->Add(spl_header, 0, wxLEFT | wxRIGHT | wxEXPAND, DCPOMATIC_SIZER_GAP);
-	left_sizer->Add(_spl_view, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	left_sizer->Add(playlists_header, 0, wxLEFT | wxRIGHT | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	left_sizer->Add(_playlists_view, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, DCPOMATIC_SIZER_GAP);
 
 	_content_view = new ContentView(this);
 
@@ -102,27 +111,74 @@ PlaylistControls::PlaylistControls(wxWindow* parent, FilmViewer& viewer)
 	left_sizer->Add(content_header, 0, wxTOP | wxLEFT | wxRIGHT | wxEXPAND, DCPOMATIC_SIZER_GAP);
 	left_sizer->Add(_content_view, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, DCPOMATIC_SIZER_GAP);
 
-	_current_spl_view = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLC_REPORT | wxLC_NO_HEADER);
-	_current_spl_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 500);
-	_current_spl_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 80);
-	e_sizer->Add(left_sizer, 1, wxALL | wxEXPAND, DCPOMATIC_SIZER_GAP);
-	e_sizer->Add(_current_spl_view, 1, wxALL | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	auto right_sizer = new wxBoxSizer(wxVERTICAL);
 
-	_v_sizer->Add(e_sizer, 1, wxEXPAND);
+	_next_playlist_view = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLC_REPORT | wxLC_NO_HEADER);
+	_next_playlist_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 600);
+	_next_playlist_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 80);
+
+	auto next_playlist_header = new wxBoxSizer(wxHORIZONTAL);
+	{
+		auto m = new StaticText(this, _("Next playlist"));
+		m->SetFont(subheading_font);
+		next_playlist_header->Add(m, 1, wxALIGN_CENTER_VERTICAL);
+	}
+	_clear_next_playlist = new wxButton(this, wxID_ANY, _("Clear"));
+	next_playlist_header->Add(_clear_next_playlist, 0, wxBOTTOM, DCPOMATIC_SIZER_GAP / 2);
+
+	right_sizer->Add(next_playlist_header, 0, wxLEFT | wxRIGHT | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	right_sizer->Add(_next_playlist_view, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, DCPOMATIC_SIZER_GAP);
+
+	_current_playlist_view = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLC_REPORT | wxLC_NO_HEADER);
+	_current_playlist_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 600);
+	_current_playlist_view->AppendColumn({}, wxLIST_FORMAT_LEFT, 80);
+
+	auto current_playlist_header = new wxBoxSizer(wxHORIZONTAL);
+	{
+		auto m = new StaticText(this, _("Current playlist"));
+		m->SetFont(subheading_font);
+		current_playlist_header->Add(m, 1, wxALIGN_CENTER_VERTICAL);
+	}
+
+	right_sizer->Add(current_playlist_header, 0, wxTOP | wxBOTTOM | wxLEFT | wxRIGHT | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	right_sizer->Add(_current_playlist_view, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, DCPOMATIC_SIZER_GAP);
+
+	h_sizer->Add(left_sizer, 1, wxALL | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	h_sizer->Add(right_sizer, 1, wxALL | wxEXPAND, DCPOMATIC_SIZER_GAP);
+	_v_sizer->Add(h_sizer, 1, wxEXPAND);
 
 	_play_button->Bind    (wxEVT_BUTTON, boost::bind(&PlaylistControls::play_clicked,  this));
 	_pause_button->Bind   (wxEVT_BUTTON, boost::bind(&PlaylistControls::pause_clicked, this));
 	_stop_button->Bind    (wxEVT_BUTTON, boost::bind(&PlaylistControls::stop_clicked,  this));
 	_next_button->Bind    (wxEVT_BUTTON, boost::bind(&PlaylistControls::next_clicked,  this));
 	_previous_button->Bind(wxEVT_BUTTON, boost::bind(&PlaylistControls::previous_clicked,  this));
-	_spl_view->Bind       (wxEVT_LIST_ITEM_SELECTED,   boost::bind(&PlaylistControls::spl_selection_changed, this));
-	_spl_view->Bind       (wxEVT_LIST_ITEM_DESELECTED, boost::bind(&PlaylistControls::spl_selection_changed, this));
-	_viewer.Finished.connect(boost::bind(&PlaylistControls::viewer_finished, this));
-	_refresh_spl_view->Bind(wxEVT_BUTTON, boost::bind(&PlaylistControls::update_playlist_directory, this));
+	_playlists_view->Bind       (wxEVT_LIST_ITEM_SELECTED,   boost::bind(&PlaylistControls::playlist_selection_changed, this));
+	_playlists_view->Bind       (wxEVT_LIST_ITEM_DESELECTED, boost::bind(&PlaylistControls::playlist_selection_changed, this));
+	_refresh_playlists_view->Bind(wxEVT_BUTTON, boost::bind(&PlaylistControls::update_playlists, this));
 	_refresh_content_view->Bind(wxEVT_BUTTON, boost::bind(&ContentView::update, _content_view));
+	_clear_next_playlist->Bind(wxEVT_BUTTON, boost::bind(&PlaylistControls::clear_next_playlist, this));
 
+	_content_view->Activated.connect(boost::bind(&PlaylistControls::content_activated, this, _1));
+
+	update_playlists();
 	_content_view->update();
-	update_playlist_directory();
+}
+
+
+void
+PlaylistControls::clear_next_playlist()
+{
+	_next_playlist_view->DeleteAllItems();
+	_next_playlist.clear();
+}
+
+
+void
+PlaylistControls::content_activated(weak_ptr<Content> weak_content)
+{
+	if (auto content = weak_content.lock()) {
+		add_next_playlist_entry(ShowPlaylistEntry(content, {}));
+	}
 }
 
 
@@ -130,8 +186,7 @@ void
 PlaylistControls::started()
 {
 	Controls::started();
-	_play_button->Enable(false);
-	_pause_button->Enable(true);
+	setup_sensitivity();
 }
 
 
@@ -140,27 +195,16 @@ void
 PlaylistControls::stopped()
 {
 	Controls::stopped();
-	_play_button->Enable(true);
-	_pause_button->Enable(false);
-}
-
-
-void
-PlaylistControls::deselect_playlist()
-{
-	long int const selected = _spl_view->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
-	if (selected != -1) {
-		_selected_playlist = boost::none;
-		_spl_view->SetItemState(selected, 0, wxLIST_STATE_SELECTED);
-	}
-	ResetFilm(std::make_shared<Film>(optional<boost::filesystem::path>()), {});
+	setup_sensitivity();
 }
 
 
 void
 PlaylistControls::play_clicked()
 {
-	_viewer.start();
+	if (_player->load_playlist(_next_playlist)) {
+		_viewer.start();
+	}
 }
 
 
@@ -168,128 +212,84 @@ void
 PlaylistControls::setup_sensitivity()
 {
 	Controls::setup_sensitivity();
-	bool const active_job = _active_job && *_active_job != "examine_content";
-	bool const c = _film && !_film->content().empty() && !active_job;
-	_play_button->Enable(c && !_viewer.playing());
-	_pause_button->Enable(_viewer.playing());
-	_spl_view->Enable(!_viewer.playing());
-	_next_button->Enable(can_do_next());
-	_previous_button->Enable(can_do_previous());
+	_play_button->Enable(!_viewer.playing() && !_paused && !_next_playlist.empty());
+	_pause_button->Enable(_viewer.playing() || _paused);
+	_stop_button->Enable(_viewer.playing() || _paused);
+	_next_button->Enable(_player->can_do_next());
+	_previous_button->Enable(_player->can_do_previous());
 }
 
 
 void
 PlaylistControls::pause_clicked()
 {
-	_viewer.stop();
+	if (_paused) {
+		_viewer.start();
+		_paused = false;
+	} else {
+		_viewer.stop();
+		_paused = true;
+	}
+	setup_sensitivity();
 }
 
 
 void
 PlaylistControls::stop_clicked()
 {
+	_paused = false;
 	_viewer.stop();
 	_viewer.seek(DCPTime(), true);
-	if (_selected_playlist) {
-		_selected_playlist_position = 0;
-		update_current_content();
-	}
-	deselect_playlist();
-}
-
-
-bool
-PlaylistControls::can_do_previous()
-{
-	return _selected_playlist && (_selected_playlist_position - 1) >= 0;
+	_player->clear_playlist();
 }
 
 
 void
 PlaylistControls::previous_clicked()
 {
-	if (!can_do_previous()) {
-		return;
-	}
-
-	_selected_playlist_position--;
-	update_current_content();
-}
-
-
-bool
-PlaylistControls::can_do_next()
-{
-	return _selected_playlist && (_selected_playlist_position + 1) < int(_playlists[*_selected_playlist].get().size());
+	_player->previous();
 }
 
 
 void
 PlaylistControls::next_clicked()
 {
-	if (!can_do_next()) {
-		return;
-	}
-
-	_selected_playlist_position++;
-	update_current_content();
+	_player->next();
 }
 
 
 void
-PlaylistControls::add_playlist_to_list(SPL spl)
+PlaylistControls::add_playlist_to_list(ShowPlaylist playlist)
 {
-	int const N = _spl_view->GetItemCount();
+	int const N = _playlists_view->GetItemCount();
 
 	wxListItem it;
 	it.SetId(N);
 	it.SetColumn(0);
-	string t = spl.name();
-	if (spl.missing()) {
+	auto id = _playlists->get_show_playlist_id(playlist.uuid());
+	DCPOMATIC_ASSERT(id);
+	it.SetData(id->get());
+	string t = playlist.name();
+
+	if (_playlists->missing(playlist.uuid())) {
 		t += " (content missing)";
 	}
 	it.SetText(std_to_wx(t));
-	_spl_view->InsertItem(it);
+	_playlists_view->InsertItem(it);
 }
 
-struct SPLComparator
-{
-	bool operator() (SPL const & a, SPL const & b) {
-		return a.name() < b.name();
-	}
-};
 
 void
-PlaylistControls::update_playlist_directory()
+PlaylistControls::update_playlists()
 {
 	using namespace boost::filesystem;
 
-	_spl_view->DeleteAllItems();
-	optional<path> dir = Config::instance()->player_playlist_directory();
-	if (!dir) {
-		return;
+	_playlists_view->DeleteAllItems();
+	_playlists.reset(new ShowPlaylistList());
+
+	for (auto i: _playlists->show_playlists()) {
+		add_playlist_to_list(i.second);
 	}
-
-	_playlists.clear();
-
-	for (directory_iterator i = directory_iterator(*dir); i != directory_iterator(); ++i) {
-		try {
-			if (is_regular_file(i->path()) && i->path().extension() == ".xml") {
-				SPL spl;
-				spl.read(i->path(), _content_view);
-				_playlists.push_back(spl);
-			}
-		} catch (exception& e) {
-			/* Never mind */
-		}
-	}
-
-	sort(_playlists.begin(), _playlists.end(), SPLComparator());
-	for (auto i: _playlists) {
-		add_playlist_to_list(i);
-	}
-
-	_selected_playlist = boost::none;
 }
 
 
@@ -301,10 +301,10 @@ PlaylistControls::get_kdm_from_directory(shared_ptr<DCPContent> dcp)
 	if (!kdm_dir) {
 		return optional<dcp::EncryptedKDM>();
 	}
-	for (directory_iterator i = directory_iterator(*kdm_dir); i != directory_iterator(); ++i) {
+	for (auto i: directory_iterator(*kdm_dir)) {
 		try {
-			if (file_size(i->path()) < MAX_KDM_SIZE) {
-				dcp::EncryptedKDM kdm(dcp::file_to_string(i->path()));
+			if (file_size(i.path()) < MAX_KDM_SIZE) {
+				dcp::EncryptedKDM kdm(dcp::file_to_string(i.path()));
 				if (kdm.cpl_id() == dcp->cpl()) {
 					return kdm;
 				}
@@ -313,92 +313,50 @@ PlaylistControls::get_kdm_from_directory(shared_ptr<DCPContent> dcp)
 			/* Hey well */
 		}
 	}
-	return optional<dcp::EncryptedKDM>();
+
+	return {};
 }
 
 
 void
-PlaylistControls::spl_selection_changed()
+PlaylistControls::add_next_playlist_entry(ShowPlaylistEntry entry)
 {
-	long int selected = _spl_view->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+	wxListItem it;
+	it.SetId(_next_playlist_view->GetItemCount());
+	it.SetColumn(0);
+	it.SetText(std_to_wx(entry.name()));
+	_next_playlist_view->InsertItem(it);
+	_next_playlist.push_back(entry);
+
+	setup_sensitivity();
+}
+
+
+void
+PlaylistControls::playlist_selection_changed()
+{
+	long int selected = _playlists_view->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
 	if (selected == -1) {
-		_current_spl_view->DeleteAllItems();
-		_selected_playlist = boost::none;
 		return;
 	}
 
-	if (_playlists[selected].missing()) {
+	auto const id = ShowPlaylistID(_playlists_view->GetItemData(selected));
+
+	if (_playlists->missing(id)) {
 		error_dialog(this, _("This playlist cannot be loaded as some content is missing."));
-		deselect_playlist();
 		return;
 	}
 
-	if (_playlists[selected].get().empty()) {
+	if (_playlists->entries(id).empty()) {
 		error_dialog(this, _("This playlist is empty."));
 		return;
 	}
 
-	select_playlist(selected, 0);
-}
-
-
-void
-PlaylistControls::select_playlist(int selected, int position)
-{
-	wxProgressDialog dialog(variant::wx::dcpomatic(), _("Loading playlist and KDMs"));
-
-	for (auto const& i: _playlists[selected].get()) {
-		dialog.Pulse();
-		shared_ptr<DCPContent> dcp = dynamic_pointer_cast<DCPContent>(i.content);
-		if (dcp && dcp->needs_kdm()) {
-			optional<dcp::EncryptedKDM> kdm;
-			kdm = get_kdm_from_directory(dcp);
-			if (kdm) {
-				try {
-					dcp->add_kdm(*kdm);
-					dcp->examine(_film, shared_ptr<Job>(), true);
-				} catch (KDMError& e) {
-					error_dialog(this, _("Could not load KDM."));
-				}
-			}
-			if (dcp->needs_kdm()) {
-				/* We didn't get a KDM for this */
-				error_dialog(this, _("This playlist cannot be loaded as a KDM is missing or incorrect."));
-				deselect_playlist();
-				return;
-			}
-		}
+	_next_playlist_view->DeleteAllItems();
+	_next_playlist.clear();
+	for (auto const& i: _playlists->entries(id)) {
+		add_next_playlist_entry(i);
 	}
-
-	_current_spl_view->DeleteAllItems();
-
-	int N = 0;
-	for (auto i: _playlists[selected].get()) {
-		wxListItem it;
-		it.SetId(N);
-		it.SetColumn(0);
-		it.SetText(std_to_wx(i.name));
-		_current_spl_view->InsertItem(it);
-		++N;
-	}
-
-	_selected_playlist = selected;
-	_selected_playlist_position = position;
- 	dialog.Pulse();
-	reset_film();
- 	dialog.Pulse();
-	update_current_content();
-}
-
-
-void
-PlaylistControls::reset_film()
-{
-	DCPOMATIC_ASSERT(_selected_playlist);
-	auto film = std::make_shared<Film>(optional<boost::filesystem::path>());
-	auto entry = _playlists[*_selected_playlist].get(_selected_playlist_position);
-	film->add_content(vector<shared_ptr<Content>>{entry.content});
-	ResetFilm(film, entry.crop_to_ratio);
 }
 
 
@@ -409,57 +367,25 @@ PlaylistControls::config_changed(int property)
 
 	if (property == Config::PLAYER_CONTENT_DIRECTORY) {
 		_content_view->update();
-	} else if (property == Config::PLAYER_PLAYLIST_DIRECTORY) {
-		update_playlist_directory();
+	} else if (property == Config::SHOW_PLAYLISTS_FILE) {
+		update_playlists();
 	}
 }
 
 
 void
-PlaylistControls::update_current_content()
+PlaylistControls::playlist_changed()
 {
-	DCPOMATIC_ASSERT(_selected_playlist);
+	_current_playlist_view->DeleteAllItems();
 
-	wxProgressDialog dialog(variant::wx::dcpomatic(), _("Loading content"));
-
-	setup_sensitivity();
-	dialog.Pulse();
-	reset_film();
-}
-
-
-/** One piece of content in our SPL has finished playing */
-void
-PlaylistControls::viewer_finished()
-{
-	if (!_selected_playlist) {
-		return;
-	}
-
-	_selected_playlist_position++;
-	if (_selected_playlist_position < int(_playlists[*_selected_playlist].get().size())) {
-		/* Next piece of content on the SPL */
-		update_current_content();
-		_viewer.start();
-	} else {
-		/* Finished the whole SPL */
-		_selected_playlist_position = 0;
-		ResetFilm(std::make_shared<Film>(optional<boost::filesystem::path>()), {});
-		_play_button->Enable(true);
-		_pause_button->Enable(false);
+	int N = 0;
+	for (auto content: _player->playlist()) {
+		wxListItem it;
+		it.SetId(N++);
+		it.SetColumn(0);
+		ShowPlaylistEntry entry(content, {});
+		it.SetText(std_to_wx(entry.name()));
+		_current_playlist_view->InsertItem(it);
 	}
 }
 
-
-void
-PlaylistControls::play()
-{
-	play_clicked();
-}
-
-
-void
-PlaylistControls::stop()
-{
-	stop_clicked();
-}

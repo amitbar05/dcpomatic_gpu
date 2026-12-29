@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2014 Carl Hetherington <cth@carlh.net>
+    Copyright (C) 2026 Carl Hetherington <cth@carlh.net>
 
     This file is part of DCP-o-matic.
 
@@ -18,23 +18,37 @@
 
 */
 
-#include <boost/asio.hpp>
 
-class JSONServer
+#include "dcpomatic_assert.h"
+#include "gpu_library.h"
+
+
+std::string gpu_library_to_string(GPULibrary library)
 {
-public:
-	explicit JSONServer(int port);
+	switch (library) {
+	case GPULibrary::GAIL:
+		return "gail";
+	case GPULibrary::GROK:
+		return "grok";
+	case GPULibrary::METAL:
+		return "metal";
+	}
 
-private:
-	enum State {
-		AWAITING_G,
-		AWAITING_E,
-		AWAITING_T,
-		AWAITING_SPACE,
-		READING_URL,
-	};
+	DCPOMATIC_ASSERT(false);
+}
 
-	void run(int port);
-	void handle(std::shared_ptr<boost::asio::ip::tcp::socket> socket);
-	void request(std::string url, std::shared_ptr<boost::asio::ip::tcp::socket> socket);
-};
+
+GPULibrary string_to_gpu_library(std::string library)
+{
+	if (library == "gail") {
+		return GPULibrary::GAIL;
+	} else if (library == "grok") {
+		return GPULibrary::GROK;
+	} else if (library == "metal") {
+		return GPULibrary::METAL;
+	}
+
+	DCPOMATIC_ASSERT(false);
+	return GPULibrary::GAIL;
+}
+

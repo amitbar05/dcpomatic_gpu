@@ -36,6 +36,8 @@
 #include <memory>
 #include <string>
 
+class Film;
+
 
 /** @class SlangBitrateProbeJob
  *  @brief Probes each FFmpeg content's real bit rate for the GPU export's
@@ -60,6 +62,9 @@ public:
 	 *  half-destroyed object.  SlangAudioAnalyseJob already does this. */
 	~SlangBitrateProbeJob();
 
+	std::shared_ptr<const Film> film() const {
+		return _film;
+	}
 	std::string name() const override;
 	std::string json_name() const override;
 	void run() override;
@@ -72,6 +77,8 @@ public:
 	}
 
 private:
+	/** The film whose content is probed; Job no longer holds one (upstream 2.19). */
+	std::shared_ptr<const Film> _film;
 	boost::optional<int64_t> _rate;
 };
 

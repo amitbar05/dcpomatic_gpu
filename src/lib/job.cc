@@ -27,7 +27,6 @@
 #include "cross.h"
 #include "dcpomatic_log.h"
 #include "exceptions.h"
-#include "film.h"
 #include "job.h"
 #include "util.h"
 #include "variant.h"
@@ -42,19 +41,20 @@
 
 
 using std::function;
-using std::shared_ptr;
 using std::string;
 using boost::optional;
 using namespace dcpomatic;
 
 
-/** @param film Associated film, or 0 */
-Job::Job(shared_ptr<const Film> film)
-	: _film(film)
-	, _state(NEW)
+std::atomic<uint64_t> Job::_next_number(0);
+
+
+Job::Job()
+	: _state(NEW)
 	, _sub_start_time(0)
 	, _progress(0)
 	, _rate_limit_progress(true)
+	, _number(_next_number++)
 {
 
 }
@@ -571,9 +571,7 @@ Job::error_summary() const
 void
 Job::set_error(string s, string d)
 {
-	if (_film) {
-		_film->log()->log(fmt::format("Error in job: {} ({})", s, d), LogEntry::TYPE_ERROR);
-	}
+	LOG_ERROR(fmt::format("Error in job: {} ({})", s, d));
 
 	boost::mutex::scoped_lock lm(_state_mutex);
 	_error_summary = s;
@@ -821,5 +819,12 @@ void
 Job::set_rate_limit_progress(bool rate_limit)
 {
 	_rate_limit_progress = rate_limit;
+}
+
+
+uint64_t
+Job::number() const
+{
+	return _number;
 }
 

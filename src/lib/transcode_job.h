@@ -35,6 +35,7 @@
 #undef IGNORE
 
 
+class Film;
 class FilmEncoder;
 
 struct frames_not_lost_when_threads_disappear;
@@ -52,7 +53,7 @@ public:
 		IGNORE
 	};
 
-	explicit TranscodeJob(std::shared_ptr<const Film> film, ChangedBehaviour changed);
+	TranscodeJob(std::shared_ptr<const Film> film, ChangedBehaviour changed);
 	~TranscodeJob();
 
 	std::string name() const override;
@@ -66,6 +67,13 @@ public:
 	}
 
 	void set_encoder(std::shared_ptr<FilmEncoder> encoder);
+
+	std::shared_ptr<const Film> film() const {
+		return _film;
+	}
+
+protected:
+	std::shared_ptr<const Film> _film;
 
 private:
 	friend struct ::frames_not_lost_when_threads_disappear;

@@ -1,90 +1,282 @@
 <!DOCTYPE html>
+<!--
+Landing page for the web interface.
+-->
+
 <html>
 <head>
+<link rel="stylesheet" href="common.css">
 <script>
-	setInterval(function() {
-		status = fetch("/api/v1/status").then(response => {
-			response.json().then(data => {
-				if (data.playing) {
-					document.getElementById('playing').innerHTML = "Playing";
-				} else {
-					document.getElementById('playing').innerHTML = "Stopped";
-				}
-				document.getElementById('dcp_name').innerHTML = data.dcp_name;
-				document.getElementById('position').innerHTML = data.position;
+
+setInterval(function() {
+	// Update basic status
+	status = fetch("/api/v1/status").then(response => {
+		response.json().then(data => {
+			if (data.playing) {
+				document.getElementById('playing').innerHTML = "Playing";
+			} else {
+				document.getElementById('playing').innerHTML = "Stopped";
+			}
+			document.getElementById('dcp_name').innerHTML = data.dcp_name;
+			document.getElementById('position').innerHTML = data.position;
+		});
+	});
+	// Update current playlist
+	current_playlist = fetch("/api/v1/current-playlist").then(response => {
+		response.json().then(data => {
+			var div = document.getElementById('current-playlist');
+			if (div && data) {
+				div.innerHTML = "";
+				var ul = document.createElement("ul");
+				var list = div.appendChild(ul);
+				data.forEach(entry => {
+					var li = document.createElement("li");
+					li.classList.add("list");
+					li.appendChild(document.createTextNode(entry));
+					list.appendChild(li);
+				});
+			}
+		});
+	});
+}, 250);
+
+// Load the next playlist into the current playlist and start playback
+function play() {
+	entries = [];
+	var nextPlaylist = document.getElementById('next-playlist').children[0].children;
+	for (var i = 0; i < nextPlaylist.length; i++) {
+		entries.push({"uuid": nextPlaylist[i].uuid, "crop_to_ratio": nextPlaylist[i].crop_to_ratio});
+	}
+	console.log(JSON.stringify({"entries": entries}));
+	fetch("/api/v1/load-playlist", { method: "POST", body: JSON.stringify({"entries": entries}) });
+	fetch("/api/v1/play", { method: "POST" });
+}
+
+// Stop playback
+function stop() {
+	fetch("/api/v1/stop", { method: "POST" });
+}
+
+// Fetch all playlists and put them in the shared content/playlists div
+function showPlaylists()
+{
+	var div = document.getElementById('content-and-playlists-inner');
+	if (div) {
+		div.innerHTML = "";
+	}
+
+	fetch("/api/v1/playlists").then(response => {
+		response.json().then(data => {
+			data.forEach(playlist => {
+				var li = document.createElement("li");
+				li.classList.add("list");
+				li.appendChild(document.createTextNode(playlist.name));
+				li.uuid = playlist['uuid'];
+				li.onclick = function() {
+					fetch("/api/v1/playlist/" + playlist['uuid']).then(response => {
+						response.json().then(data => {
+							var nextPlaylist = document.getElementById('next-playlist');
+							nextPlaylist.innerHTML = "";
+							var ul = document.createElement("ul");
+							nextPlaylist.appendChild(ul);
+							data.content.forEach(content => {
+								var li = document.createElement("li");
+								li.classList.add("list");
+								li.appendChild(document.createTextNode(content.name));
+								li.uuid = content.uuid;
+								li.crop_to_ratio = content.crop_to_ratio;
+								ul.appendChild(li);
+							});
+						})
+					});
+				};
+				document.getElementById('content-and-playlists-inner').appendChild(li);
+			});
+
+			document.getElementById('playlists-tab').classList.add('selected');
+			document.getElementById('content-tab').classList.remove('selected');
+		});
+	});
+}
+
+function showContent()
+{
+	var div = document.getElementById('content-and-playlists-inner');
+	if (div) {
+		div.innerHTML = "";
+	}
+
+	fetch("/api/v1/content").then(response => {
+		response.json().then(data => {
+			data.forEach(content => {
+				var li = document.createElement("li");
+				li.classList.add("list");
+				li.appendChild(document.createTextNode(content.name));
+				document.getElementById('content-and-playlists-inner').appendChild(li);
+
+				document.getElementById('content-tab').classList.add('selected');
+				document.getElementById('playlists-tab').classList.remove('selected');
 			});
 		});
-	}, 250);
-	function play() {
-		fetch("/api/v1/play", { method: "POST" });
-	}
-	function stop() {
-		fetch("/api/v1/stop", { method: "POST" });
-	}
+	})
+}
+
+showPlaylists();
 </script>
+
 <style>
-button {
-  border: 1px solid rgba(27, 31, 35, 0.15);
-  border-radius: 6px;
-  color: #24292E;
-  display: inline-block;
-  line-height: 20px;
-  padding: 6px 16px;
-  vertical-align: middle;
-  white-space: nowrap;
-  word-wrap: break-word;
+
+div#controls {
+	border: 3px solid #214709;
+	border-radius: 10px;
+	background-color: #71945a;
+	float: left;
+	padding: 1em;
 }
 
-button:hover {
-  background-color: #F3F4F6;
-  text-decoration: none;
-  transition-duration: 0.1s;
+button.control {
+	border: 1px solid rgba(27, 31, 35, 0.15);
+	border-radius: 6px;
+	color: #24292E;
+	display: inline-block;
+	line-height: 20px;
+	padding: 6px 16px;
+	vertical-align: middle;
+	white-space: nowrap;
+	word-wrap: break-word;
 }
 
-button:active {
-  background-color: #EDEFF2;
-  box-shadow: rgba(225, 228, 232, 0.2) 0 1px 0 inset;
-  transition: none 0s;
+button.control:hover {
+	background-color: #F3F4F6;
+	text-decoration: none;
+	transition-duration: 0.1s;
 }
 
-button:focus {
-  outline: 1px transparent;
+button.control:active {
+	background-color: #EDEFF2;
+	box-shadow: rgba(225, 228, 232, 0.2) 0 1px 0 inset;
+	transition: none 0s;
 }
 
-button:before {
-  display: none;
+button.control:focus {
+	outline: 1px transparent;
 }
 
-table {
-    border-collapse: collapse;
-    margin: 25px 0;
-    font-size: 0.9em;
-    box-shadow: 0 0 20px rgba(0, 0, 0, 0.15);
-    border: 2px solid black;
+button.control:before {
+	display: none;
+}
+
+div#status {
+	background-color: #c6e8b0;
+	margin-left: 2em;
+	float: left;
+}
+
+table.status {
+	border-collapse: collapse;
+	font-size: 0.9em;
+	box-shadow: 0 0 20px rgba(0, 0, 0, 0.15);
+	border: 2px solid black;
+}
+
+ul {
+	padding-left: 0px;
 }
 
 tr {
-    text-align: left;
-    border: 1px solid black;
+	text-align: left;
+	border: 1px solid black;
 }
 
 td {
-    padding: 4px 16px;
-    text-align: left;
-    border: 1px solid black;
+	padding: 4px 16px;
+	text-align: left;
+	border: 1px solid black;
 }
 
+hr {
+	margin-top: 2em;
+	margin-bottom: 2em;
+}
+
+div.tab {
+	padding: 6px;
+	border: 0.5px solid black;
+	background-color: #eeeeee;
+	width: fit-content;
+	display: inline-block;
+	cursor: pointer;
+	margin: 2px;
+}
+
+div.tab.selected {
+	background-color: #cccccc;
+}
+
+div#next-playlist {
+	margin-left: 0px;
+	height: 30vh;
+	width: 100%;
+	overflow: auto;
+}
+
+div#current-playlist {
+	margin-left: 0px;
+	height: 30vh;
+	width: 100%;
+	overflow: auto;
+}
 
 </style>
-		<title>%1</title>
+
+<title>TITLE</title>
+
 </head>
 <body>
-	<button name="play" value="play" onclick="play()">Play</button>
-	<button name="stop" value="stop" onclick="stop()">Stop</button>
-	<table>
+
+SIDEBAR
+
+<div style="margin-left: 12%;">
+
+<div id="controls">
+	<button class="control" name="play" value="play" onclick="play()">Play</button>
+	<button class="control" name="stop" value="stop" onclick="stop()">Stop</button>
+</div>
+
+<div id="status">
+	<table class="status">
 		<tr><td>DCP</td><td><p id="dcp_name"></td></tr>
 		<tr><td>State</td><td><p id="playing"></td></tr>
 		<tr><td>Position</td><td><p id="position"></td></tr>
 	</table>
+</div>
+
+<div style="clear: both;"></div>
+<hr>
+
+<div style="float: right; width: 65%;">
+
+<div style="float: right; width: 100%;">
+Next playlist:
+<div id="next-playlist">
+</div>
+</div>
+
+<div style="float: right; width: 100%; margin-top: 4em;">
+Current playlist:
+<div id="current-playlist">
+</div>
+</div>
+
+</div>
+
+<div id="content-and-playlists" style="float: left; width: 30%; left-margin: 5%;">
+<div id="playlists-tab" onclick="showPlaylists();" class="tab selected">Playlists</div>
+<div id="content-tab" onclick="showContent();" class="tab">Content</div>
+<div id="content-and-playlists-inner" style="margin-top: 5pt; margin-bottom: 5pt;"></div>
+</div>
+
+</div>
+
 </body>
 </html>

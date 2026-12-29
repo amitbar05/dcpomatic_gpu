@@ -19,8 +19,6 @@
 */
 
 
-#include "config.h"
-#include "cross.h"
 #include "exceptions.h"
 #include "ffmpeg_image_proxy.h"
 #include "film.h"
@@ -28,25 +26,21 @@
 #include "image_content.h"
 #include "image_examiner.h"
 #include "job.h"
+#include "util.h"
 #include <dcp/openjpeg_image.h>
 #include <dcp/exceptions.h>
 #include <dcp/filesystem.h>
 #include <dcp/j2k_transcode.h>
-#include <iostream>
 
 #include "i18n.h"
 
 
-using std::cout;
-using std::list;
 using std::shared_ptr;
-using std::sort;
 using boost::optional;
 
 
-ImageExaminer::ImageExaminer(shared_ptr<const Film> film, shared_ptr<const ImageContent> content, shared_ptr<Job>)
-	: _film(film)
-	, _image_content(content)
+ImageExaminer::ImageExaminer(shared_ptr<const ImageContent> content, shared_ptr<Job>)
+	: _image_content(content)
 {
 	auto path = content->path(0);
 	if (valid_j2k_file(path)) {
@@ -70,11 +64,7 @@ ImageExaminer::ImageExaminer(shared_ptr<const Film> film, shared_ptr<const Image
 		_has_alpha = image.image->has_alpha();
 	}
 
-	if (content->still()) {
-		_video_length = Config::instance()->default_still_length() * video_frame_rate().get_value_or(film->video_frame_rate());
-	} else {
-		_video_length = _image_content->number_of_paths();
-	}
+	_video_length = _image_content->number_of_paths();
 }
 
 

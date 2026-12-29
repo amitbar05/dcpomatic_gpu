@@ -106,7 +106,9 @@ private:
 		_workers->Enable(slang.enable);
 	}
 
-	void config_changed() override
+	/* The property is passed but not filtered on, as in upstream's other
+	 * pages: this page is cheap to refresh and reads only the Slang block. */
+	void config_changed(Config::Property) override
 	{
 		auto const slang = Config::instance()->slang();
 

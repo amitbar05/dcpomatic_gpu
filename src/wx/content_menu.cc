@@ -398,13 +398,8 @@ ContentMenu::find_missing()
 void
 ContentMenu::re_examine()
 {
-	auto film = _film.lock();
-	if (!film) {
-		return;
-	}
-
 	for (auto i: _content) {
-		JobManager::instance()->add(make_shared<ExamineContentJob>(film, vector<shared_ptr<Content>>{i}, false));
+		JobManager::instance()->add(make_shared<ExamineContentJob>(vector<shared_ptr<Content>>{i}, false));
 	}
 }
 
@@ -458,8 +453,8 @@ ContentMenu::kdm()
 		return;
 	}
 
-	auto cpls = dcp::find_and_resolve_cpls(dcp->directories(), true);
-	bool const kdm_matches_any_cpl = std::any_of(cpls.begin(), cpls.end(), [kdm](shared_ptr<const dcp::CPL> cpl) { return cpl->id() == kdm->cpl_id(); });
+	auto cpls = dcp->cpls();
+	bool const kdm_matches_any_cpl = std::any_of(cpls.begin(), cpls.end(), [kdm](std::string const& cpl) { return cpl == kdm->cpl_id(); });
 	bool const kdm_matches_selected_cpl = dcp->cpl() || kdm->cpl_id() == dcp->cpl().get();
 
 	if (!kdm_matches_any_cpl) {
@@ -475,7 +470,7 @@ ContentMenu::kdm()
 
 	auto film = _film.lock();
 	DCPOMATIC_ASSERT(film);
-	JobManager::instance()->add(make_shared<ExamineContentJob>(film, vector<shared_ptr<Content>>{dcp}, false));
+	JobManager::instance()->add(make_shared<ExamineContentJob>(vector<shared_ptr<Content>>{dcp}, false));
 }
 
 void
@@ -493,7 +488,7 @@ ContentMenu::ov()
 		dcp->add_ov(dialog.path());
 		auto film = _film.lock();
 		DCPOMATIC_ASSERT(film);
-		JobManager::instance()->add(make_shared<ExamineContentJob>(film, vector<shared_ptr<Content>>{dcp}, false));
+		JobManager::instance()->add(make_shared<ExamineContentJob>(vector<shared_ptr<Content>>{dcp}, false));
 	}
 }
 
@@ -535,9 +530,7 @@ ContentMenu::advanced()
 	}
 
 	if (dialog.video_frame_rate()) {
-		auto film = _film.lock();
-		DCPOMATIC_ASSERT(film);
-		content->set_video_frame_rate(film, *dialog.video_frame_rate());
+		content->set_video_frame_rate(*dialog.video_frame_rate());
 	} else {
 		content->unset_video_frame_rate();
 	}
@@ -555,15 +548,15 @@ ContentMenu::cpl_selected(wxCommandEvent& ev)
 	auto dcp = dynamic_pointer_cast<DCPContent>(_content.front());
 	DCPOMATIC_ASSERT(dcp);
 
-	auto cpls = dcp::find_and_resolve_cpls(dcp->directories(), true);
+	auto cpls = dcp->cpls();
 
 	DCPOMATIC_ASSERT(ev.GetId() >= DCPOMATIC_CPL_MENU);
 	DCPOMATIC_ASSERT(ev.GetId() < int(DCPOMATIC_CPL_MENU + cpls.size()));
-	dcp->set_cpl(cpls[ev.GetId() - DCPOMATIC_CPL_MENU]->id());
+	dcp->set_cpl(cpls[ev.GetId() - DCPOMATIC_CPL_MENU]);
 
 	auto film = _film.lock();
 	DCPOMATIC_ASSERT(film);
-	JobManager::instance()->add(make_shared<ExamineContentJob>(film, vector<shared_ptr<Content>>{dcp}, false));
+	JobManager::instance()->add(make_shared<ExamineContentJob>(vector<shared_ptr<Content>>{dcp}, false));
 }
 
 

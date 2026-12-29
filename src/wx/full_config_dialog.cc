@@ -40,7 +40,6 @@
 #include "kdm_email_preferences_page.h"
 #include "keys_preferences_page.h"
 #include "language_tag_widget.h"
-#include "make_chain_dialog.h"
 #include "nag_dialog.h"
 #include "name_format_editor.h"
 #include "password_entry.h"
@@ -50,27 +49,24 @@
 #include "server_dialog.h"
 #include "sound_preferences_page.h"
 #include "static_text.h"
-#ifdef DCPOMATIC_GROK
-#include "grok/gpu_config_panel.h"
-#endif
 #ifdef DCPOMATIC_SLANG
 #include "slang_gpu_config_panel.h"
 #endif
 #include "wx_util.h"
 #include "wx_variant.h"
 #include "lib/config.h"
-#include "lib/cross.h"
 #include "lib/email.h"
-#include "lib/exceptions.h"
-#include "lib/filter.h"
-#include "lib/log.h"
-#include "lib/ratio.h"
-#include "lib/util.h"
+#ifdef DCPOMATIC_GROK
+#include "lib/grok/util.h"
+#endif
 #include <dcp/certificate_chain.h>
 #include <dcp/exceptions.h>
 #include <dcp/filesystem.h>
 #include <dcp/locale_convert.h>
 #include <dcp/warnings.h>
+#ifdef DCPOMATIC_GAIL
+#include <gail/gail.h>
+#endif
 LIBDCP_DISABLE_WARNINGS
 #include <wx/filepicker.h>
 #include <wx/preferences.h>
@@ -164,7 +160,7 @@ private:
 		_automatic_audio_analysis->bind(&FullGeneralPage::automatic_audio_analysis_changed, this);
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property property) override
 	{
 		auto config = Config::instance();
 
@@ -177,7 +173,7 @@ private:
 		checked_set(_automatic_audio_analysis, config->automatic_audio_analysis());
 		checked_set(_default_add_file_location, config->default_add_file_location() == Config::DefaultAddFileLocation::SAME_AS_LAST_TIME ? 0 : 1);
 
-		GeneralPage::config_changed();
+		GeneralPage::config_changed(property);
 	}
 
 	void relative_paths_changed()
@@ -345,7 +341,7 @@ private:
 		_default_facility->Bind(wxEVT_TEXT, boost::bind(&DefaultsPage::default_facility_changed, this));
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		auto config = Config::instance();
 		checked_set(_still_length, config->default_still_length());
@@ -566,7 +562,7 @@ private:
 		_use_any_servers->bind(&EncodingServersPage::use_any_servers_changed, this);
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		checked_set(_use_any_servers, Config::instance()->use_any_servers());
 		_servers_list->refresh();
@@ -584,6 +580,264 @@ private:
 
 	CheckBox* _use_any_servers;
 	EditableList<string>* _servers_list;
+};
+
+
+class GPUPage : public preferences::Page
+{
+public:
+	GPUPage(wxSize panel_size, int border)
+#ifdef DCPOMATIC_OSX
+		/* We have to force both width and height of this one */
+		: Page(wxSize(panel_size.GetWidth(), 128), border)
+#else
+		: Page(panel_size, border)
+#endif
+	{}
+
+	wxString GetName() const override
+	{
+		return _("GPU");
+	}
+
+#ifdef DCPOMATIC_OSX
+	wxBitmap
+	GetLargeIcon() const override
+	{
+		return wxBitmap(icon_path("gpu"), wxBITMAP_TYPE_PNG);
+	}
+#endif
+
+protected:
+	void setup() override
+	{
+		auto horizontal = new wxBoxSizer(wxHORIZONTAL);
+		_enable_gpu = new CheckBox(_panel, _("Enable GPU acceleration using"));
+		_library = new Choice(_panel);
+#ifdef DCPOMATIC_OSX
+		_library->add_entry(_("Metal"), std::string{"metal"});
+#endif
+		horizontal->Add(_enable_gpu, 1, wxALIGN_CENTRE_VERTICAL);
+		horizontal->Add(_library, 0, wxLEFT, DCPOMATIC_SIZER_X_GAP);
+
+		_enable_gpu->bind(&GPUPage::enable_gpu_changed, this);
+		_library->bind(&GPUPage::library_changed, this);
+
+		_panel->GetSizer()->Add(horizontal, 0, wxLEFT | wxTOP, DCPOMATIC_DIALOG_BORDER);
+
+#ifdef DCPOMATIC_GAIL
+		_library->add_entry("Gail", "gail");
+		{
+			_gail_panel = new wxPanel(_panel);
+			auto table = new wxFlexGridSizer(2, DCPOMATIC_SIZER_X_GAP, DCPOMATIC_SIZER_Y_GAP);
+			table->AddGrowableCol(1, 1);
+
+			add_label_to_sizer(table, _gail_panel, _("GPUs"), true, 0, wxALIGN_TOP);
+			_gail_gpu_devices = new wxCheckListBox(_gail_panel, wxID_ANY);
+			_gail_gpu_devices->Bind(wxEVT_CHECKLISTBOX, boost::bind(&GPUPage::gail_gpu_devices_changed, this));
+			_gail_gpu_devices->SetMinSize({600, -1});
+			table->Add(_gail_gpu_devices, 1, wxEXPAND);
+
+			_gail_panel->SetSizerAndFit(table);
+			_panel->GetSizer()->Add(_gail_panel, 1, wxLEFT | wxTOP, DCPOMATIC_DIALOG_BORDER);
+		}
+#endif
+
+#ifdef DCPOMATIC_GROK
+		_library->add_entry("Grok", "grok");
+		{
+			_grok_panel = new wxPanel(_panel);
+			auto table = new wxFlexGridSizer(2, DCPOMATIC_SIZER_X_GAP, DCPOMATIC_SIZER_Y_GAP);
+			table->AddGrowableCol(1, 1);
+
+			add_label_to_sizer(table, _grok_panel, _("GPU"), true, 0, wxALIGN_CENTRE_VERTICAL);
+			_grok_gpu_device = new Choice(_grok_panel);
+			_grok_gpu_device->SetMinSize({400, -1});
+			table->Add(_grok_gpu_device, 1, wxEXPAND);
+
+			add_label_to_sizer(table, _grok_panel, _("Binary folder"), true, 0, wxALIGN_CENTRE_VERTICAL);
+			_grok_binary_location = new wxDirPickerCtrl(_grok_panel, wxDD_DIR_MUST_EXIST);
+			table->Add(_grok_binary_location, 1, wxEXPAND);
+
+			add_label_to_sizer(table, _grok_panel, _("License server"), true, 0, wxALIGN_CENTRE_VERTICAL);
+			_grok_licence_server = new wxTextCtrl(_grok_panel, wxID_ANY);
+			table->Add(_grok_licence_server, 1, wxEXPAND);
+
+			add_label_to_sizer(table, _grok_panel, _("Licence"), true, 0, wxALIGN_CENTRE_VERTICAL);
+			_grok_licence = new PasswordEntry(_grok_panel);
+			table->Add(_grok_licence->get_panel(), 1, wxEXPAND);
+
+			_grok_panel->SetSizerAndFit(table);
+			_panel->GetSizer()->Add(_grok_panel, 1, wxLEFT | wxTOP, DCPOMATIC_DIALOG_BORDER);
+
+			_grok_binary_location->Bind(wxEVT_DIRPICKER_CHANGED, boost::bind(&GPUPage::grok_binary_location_changed, this));
+			_grok_licence_server->Bind(wxEVT_TEXT, boost::bind(&GPUPage::grok_licence_server_changed, this));
+			_grok_licence->Changed.connect(boost::bind(&GPUPage::grok_licence_changed, this));
+		}
+#endif
+
+		library_changed();
+	}
+
+	void config_changed(Config::Property property) override
+	{
+		_enable_gpu->set(Config::instance()->enable_gpu());
+		_library->set_by_data(gpu_library_to_string(Config::instance()->gpu_library()));
+
+		/* Grok */
+#ifdef DCPOMATIC_GROK
+		auto grok = Config::instance()->grok();
+		_grok_binary_location->SetPath(std_to_wx(grok.binary_location.string()));
+		checked_set(_grok_licence_server, grok.licence_server);
+		checked_set(_grok_licence, grok.licence);
+#endif
+
+		if (property == Config::Property::GPU_LIBRARY) {
+			library_changed();
+		}
+		setup_visibility();
+		setup_sensitivity();
+	}
+
+private:
+	void enable_gpu_changed()
+	{
+		Config::instance()->set_enable_gpu(_enable_gpu->get());
+		library_changed();
+		setup_visibility();
+		setup_sensitivity();
+	}
+
+	void library_changed()
+	{
+		if (auto library_string = _library->get_data()) {
+			auto const library = string_to_gpu_library(*library_string);
+			Config::instance()->set_gpu_library(library);
+#ifdef DCPOMATIC_GROK
+			if (library == GPULibrary::GROK) {
+				_grok_gpu_device->clear();
+				for (auto device: grk_plugin::get_gpu_names()) {
+					_grok_gpu_device->add_entry(device);
+				}
+				if (_grok_gpu_device->size() == 0) {
+					_grok_gpu_device->add_entry(_("No GPU found"), "none");
+				}
+				auto const selected = Config::instance()->grok().selected;
+				if (selected < _grok_gpu_device->size()) {
+					_grok_gpu_device->set(selected);
+				}
+			}
+#endif
+#ifdef DCPOMATIC_GAIL
+			if (library == GPULibrary::GAIL) {
+				_gail_gpu_devices->Clear();
+				auto constexpr max_devices = 16;
+				gail_device_info devices[max_devices];
+				auto const count = std::min(gail_enumerate_devices(GAIL_BACKEND_AUTO, devices, max_devices), max_devices);
+				vector<string> all_devices;
+				for (int i = 0; i < count; ++i) {
+					auto const& d = devices[i];
+					if (d.uuid[0]) {
+						auto const name = fmt::format("{} ({:.0f} GB{}{})", d.name, d.memory_bytes / 1073741824.0, d.pci_bus_id[0] ? ", " : "", d.pci_bus_id);
+						_gail_gpu_devices->Append(std_to_wx(name), new wxStringClientData(std_to_wx(d.uuid)));
+						all_devices.push_back(d.uuid);
+					}
+				}
+				if (Config::instance()->gail_gpu_devices().empty()) {
+					/* We just selected Gail but have no selected devices, so select them all */
+					Config::instance()->set_gail_gpu_devices(all_devices);
+				}
+				for (auto id: Config::instance()->gail_gpu_devices()) {
+					for (unsigned int i = 0; i < _gail_gpu_devices->GetCount(); ++i) {
+						if (auto client_data = dynamic_cast<wxStringClientData*>(_gail_gpu_devices->GetClientObject(i))) {
+							if (client_data->GetData() == std_to_wx(id)) {
+								_gail_gpu_devices->Check(i);
+							}
+						}
+					}
+				}
+			}
+#endif
+		}
+
+		setup_visibility();
+		setup_sensitivity();
+	}
+
+#ifdef DCPOMATIC_GROK
+	void grok_binary_location_changed()
+	{
+		auto grok = Config::instance()->grok();
+		grok.binary_location = wx_to_std(_grok_binary_location->GetPath());
+		Config::instance()->set_grok(grok);
+	}
+
+	void grok_licence_server_changed()
+	{
+		auto grok = Config::instance()->grok();
+		grok.licence_server = wx_to_std(_grok_licence_server->GetValue());
+		Config::instance()->set_grok(grok);
+	}
+
+	void grok_licence_changed()
+	{
+		auto grok = Config::instance()->grok();
+		grok.licence = _grok_licence->get();
+		Config::instance()->set_grok(grok);
+	}
+#endif
+
+#ifdef DCPOMATIC_GAIL
+	void gail_gpu_devices_changed()
+	{
+		wxArrayInt checked_items;
+		_gail_gpu_devices->GetCheckedItems(checked_items);
+		vector<string> devices;
+		for (auto checked: checked_items) {
+			if (auto client_data = dynamic_cast<wxStringClientData*>(_gail_gpu_devices->GetClientObject(checked))) {
+				devices.push_back(wx_to_std(client_data->GetData()));
+		        }
+		}
+		Config::instance()->set_gail_gpu_devices(devices);
+	}
+#endif
+
+	void setup_visibility()
+	{
+		auto choice = _library->get_data().get_value_or("");
+#ifdef DCPOMATIC_GAIL
+		_gail_panel->Show(choice == "gail");
+#endif
+#ifdef DCPOMATIC_GROK
+		_grok_panel->Show(choice == "grok");
+#endif
+		_panel->GetSizer()->Layout();
+	}
+
+	void setup_sensitivity()
+	{
+		_library->Enable(_enable_gpu->get());
+#ifdef DCPOMATIC_GAIL
+		_gail_panel->Enable(_enable_gpu->get());
+#endif
+#ifdef DCPOMATIC_GROK
+		_grok_panel->Enable(_enable_gpu->get());
+#endif
+	}
+
+	CheckBox* _enable_gpu = nullptr;
+	Choice* _library = nullptr;
+#ifdef DCPOMATIC_GAIL
+	wxPanel* _gail_panel = nullptr;
+	wxCheckListBox* _gail_gpu_devices = nullptr;
+#endif
+#ifdef DCPOMATIC_GROK
+	wxPanel* _grok_panel = nullptr;
+	Choice* _grok_gpu_device = nullptr;
+	wxDirPickerCtrl* _grok_binary_location = nullptr;
+	wxTextCtrl* _grok_licence_server = nullptr;
+	PasswordEntry* _grok_licence = nullptr;
+#endif
 };
 
 
@@ -653,7 +907,7 @@ private:
 		_tms_password->Changed.connect(boost::bind(&TMSPage::tms_password_changed, this));
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		auto config = Config::instance();
 
@@ -819,7 +1073,7 @@ private:
 		_reset_email->Enable(s);
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		auto config = Config::instance();
 
@@ -928,7 +1182,7 @@ private:
 		_reset_cover_sheet->Bind(wxEVT_BUTTON, boost::bind(&CoverSheetPage::reset_cover_sheet, this));
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		checked_set(_cover_sheet, Config::instance()->cover_sheet());
 	}
@@ -1038,7 +1292,7 @@ private:
 		_j2k_comment->Bind(wxEVT_TEXT, boost::bind(&IdentifiersPage::j2k_comment_changed, this));
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		auto config = Config::instance();
 		checked_set(_issuer, config->dcp_issuer());
@@ -1146,7 +1400,7 @@ private:
 
 		checkbox(_("Allow creation of DCPs with 96kHz audio"), _allow_96khz_audio);
 		checkbox(_("Allow mapping to all audio channels"), _use_all_audio_channels);
-		checkbox(_("Allow use of SMPTE Bv2.0"), _allow_smpte_bv20);
+		checkbox(_("Allow limiting DCPs to SMPTE A or Bv2.0"), _allow_all_smpte_profiles);
 #if !defined(DCPOMATIC_VARIANT_POST)
 		checkbox(_("Allow use of MPEG2 Interop"), _allow_mpeg2);
 #endif
@@ -1169,7 +1423,7 @@ private:
 		_allow_any_container->bind(&NonStandardPage::allow_any_container_changed, this);
 		_allow_96khz_audio->bind(&NonStandardPage::allow_96khz_audio_changed, this);
 		_use_all_audio_channels->bind(&NonStandardPage::use_all_channels_changed, this);
-		_allow_smpte_bv20->bind(&NonStandardPage::allow_smpte_bv20_changed, this);
+		_allow_all_smpte_profiles->bind(&NonStandardPage::allow_all_smpte_profiles_changed, this);
 #if !defined(DCPOMATIC_VARIANT_POST)
 		_allow_mpeg2->bind(&NonStandardPage::allow_mpeg2_changed, this);
 #endif
@@ -1178,7 +1432,7 @@ private:
 		_add_multiple_open_text_languages_to_isdcf_name->bind(&NonStandardPage::add_multiple_open_text_languages_to_isdcf_name_changed, this);
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		auto config = Config::instance();
 
@@ -1188,7 +1442,7 @@ private:
 		checked_set(_allow_any_container, config->allow_any_container());
 		checked_set(_allow_96khz_audio, config->allow_96khz_audio());
 		checked_set(_use_all_audio_channels, config->use_all_audio_channels());
-		checked_set(_allow_smpte_bv20, config->allow_smpte_bv20());
+		checked_set(_allow_all_smpte_profiles, config->allow_all_smpte_profiles());
 #if !defined(DCPOMATIC_VARIANT_POST)
 		checked_set(_allow_mpeg2, config->allow_mpeg2());
 #endif
@@ -1226,9 +1480,9 @@ private:
 		Config::instance()->set_use_all_audio_channels(_use_all_audio_channels->GetValue());
 	}
 
-	void allow_smpte_bv20_changed()
+	void allow_all_smpte_profiles_changed()
 	{
-		Config::instance()->set_allow_smpte_bv20(_allow_smpte_bv20->GetValue());
+		Config::instance()->set_allow_all_smpte_profiles(_allow_all_smpte_profiles->GetValue());
 	}
 
 #if !defined(DCPOMATIC_VARIANT_POST)
@@ -1254,7 +1508,7 @@ private:
 	CheckBox* _allow_any_container = nullptr;
 	CheckBox* _allow_96khz_audio = nullptr;
 	CheckBox* _use_all_audio_channels = nullptr;
-	CheckBox* _allow_smpte_bv20 = nullptr;
+	CheckBox* _allow_all_smpte_profiles = nullptr;
 	CheckBox* _allow_mpeg2 = nullptr;
 	wxSpinCtrl* _isdcf_name_part_length = nullptr;
 	CheckBox* _add_multiple_open_text_languages_to_isdcf_name = nullptr;
@@ -1439,7 +1693,7 @@ private:
 #endif
 	}
 
-	void config_changed() override
+	void config_changed(Config::Property) override
 	{
 		auto config = Config::instance();
 
@@ -1601,9 +1855,7 @@ create_full_config_dialog()
 	e->AddPage(new preferences::SoundPage(ps, border, preferences::SoundPage::Purpose::MAIN));
 	e->AddPage(new DefaultsPage(ps, border));
 	e->AddPage(new EncodingServersPage(ps, border));
-#ifdef DCPOMATIC_GROK
 	e->AddPage(new GPUPage(ps, border));
-#endif
 #ifdef DCPOMATIC_SLANG
 	e->AddPage(new SlangGPUPage(ps, border));
 #endif

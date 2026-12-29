@@ -115,24 +115,30 @@ Choice::set(int index)
 }
 
 
-void
+bool
 Choice::set_by_data(wxString const& data)
 {
+	if (_needs_clearing) {
+		return false;
+	}
+
 	for (unsigned int i = 0; i < GetCount(); ++i) {
 		if (auto client_data = dynamic_cast<wxStringClientData*>(GetClientObject(i))) {
 			if (client_data->GetData() == data) {
 				set(i);
-				return;
+				return true;
 			}
 		}
 	}
+
+	return false;
 }
 
 
-void
+bool
 Choice::set_by_data(string const& data)
 {
-	set_by_data(std_to_wx(data));
+	return set_by_data(std_to_wx(data));
 }
 
 

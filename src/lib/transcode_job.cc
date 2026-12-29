@@ -51,7 +51,7 @@ using std::dynamic_pointer_cast;
 
 /** @param film Film to use */
 TranscodeJob::TranscodeJob(shared_ptr<const Film> film, ChangedBehaviour changed)
-	: Job(film)
+	: _film(film)
 	, _changed(changed)
 {
 
@@ -96,7 +96,7 @@ TranscodeJob::run()
 		if (!changed.empty()) {
 			switch (_changed) {
 			case ChangedBehaviour::EXAMINE_THEN_STOP:
-				JobManager::instance()->add(make_shared<ExamineContentJob>(_film, changed, false));
+				JobManager::instance()->add(make_shared<ExamineContentJob>(changed, false));
 				set_progress(1);
 				set_message(_("Some files have been changed since they were added to the project.\n\nThese files will now be re-examined, so you may need to check their settings before trying again."));
 				set_error(_("Files have changed since they were added to the project."), _("Check their new settings, then try again."));

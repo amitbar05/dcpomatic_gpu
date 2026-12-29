@@ -32,7 +32,8 @@ using std::string;
 
 
 SlangBitrateProbeJob::SlangBitrateProbeJob(shared_ptr<const Film> film)
-	: Job(film)
+	: Job()
+	, _film(film)
 {
 
 }

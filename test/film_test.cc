@@ -27,6 +27,7 @@
 #include "lib/video_content.h"
 #include "test.h"
 #include <boost/filesystem.hpp>
+#include <dcp/filesystem.h>
 #include <boost/test/unit_test.hpp>
 
 

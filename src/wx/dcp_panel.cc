@@ -41,8 +41,8 @@
 #include "lib/config.h"
 #include "lib/dcp_content.h"
 #include "lib/dcp_content_type.h"
-#include "lib/ffmpeg_content.h"
 #include "lib/film.h"
+#include "lib/film_util.h"
 #include "lib/ratio.h"
 #include "lib/text_content.h"
 #include "lib/util.h"
@@ -58,15 +58,9 @@ LIBDCP_ENABLE_WARNINGS
 #include <boost/lexical_cast.hpp>
 
 
-using std::list;
-using std::make_pair;
 using std::max;
-using std::pair;
 using std::shared_ptr;
 using std::string;
-using std::vector;
-using std::weak_ptr;
-using boost::lexical_cast;
 #if BOOST_VERSION >= 106100
 using namespace boost::placeholders;
 #endif
@@ -163,8 +157,9 @@ DCPPanel::update_standards()
 
 	if (!ref || !interop) {
 		_standard->add_entry(_("SMPTE"), string{"smpte"});
-		if (Config::instance()->allow_smpte_bv20() || (_film && _film->limit_to_smpte_bv20())) {
+		if (Config::instance()->allow_all_smpte_profiles() || (_film && _film->smpte_profile() != dcp::Profile::SMPTE_BV21)) {
 			_standard->add_entry(_("SMPTE (Bv2.0 only)"), string{"smpte-bv20"});
+			_standard->add_entry(_("SMPTE (A only)"), string{"smpte-a"});
 		}
 	}
 
@@ -197,7 +192,17 @@ DCPPanel::set_standard()
 			checked_set(_standard, "mpeg2-interop");
 		}
 	} else {
-		checked_set(_standard, _film->limit_to_smpte_bv20() ? "smpte-bv20" : "smpte");
+		switch (_film->smpte_profile()) {
+		case dcp::Profile::SMPTE_BV21:
+			checked_set(_standard, "smpte");
+			break;
+		case dcp::Profile::SMPTE_BV20:
+			checked_set(_standard, "smpte-bv20");
+			break;
+		case dcp::Profile::SMPTE_A:
+			checked_set(_standard, "smpte-a");
+			break;
+		}
 	}
 }
 
@@ -216,15 +221,18 @@ DCPPanel::standard_changed()
 
 	if (*data == "interop") {
 		_film->set_interop(true);
-		_film->set_limit_to_smpte_bv20(false);
 		_film->set_video_encoding(VideoEncoding::JPEG2000);
 	} else if (*data == "smpte") {
 		_film->set_interop(false);
-		_film->set_limit_to_smpte_bv20(false);
+		_film->set_smpte_profile(dcp::Profile::SMPTE_BV21);
 		_film->set_video_encoding(VideoEncoding::JPEG2000);
 	} else if (*data == "smpte-bv20") {
 		_film->set_interop(false);
-		_film->set_limit_to_smpte_bv20(true);
+		_film->set_smpte_profile(dcp::Profile::SMPTE_BV20);
+		_film->set_video_encoding(VideoEncoding::JPEG2000);
+	} else if (*data == "smpte-a") {
+		_film->set_interop(false);
+		_film->set_smpte_profile(dcp::Profile::SMPTE_A);
 		_film->set_video_encoding(VideoEncoding::JPEG2000);
 	} else if (*data == "mpeg2-interop") {
 		_film->set_interop(true);
@@ -485,14 +493,14 @@ DCPPanel::film_changed(FilmProperty p)
 		checked_set(_three_d, _film->three_d());
 		setup_dcp_name();
 		break;
-	case FilmProperty::REENCODE_J2K:
-		checked_set(_reencode_j2k, _film->reencode_j2k());
+	case FilmProperty::REUSE_BEHAVIOUR:
+		checked_set_choice(_j2k_reuse, dcpomatic::film::reuse_behaviour_to_string(_film->reuse_behaviour()));
 		break;
 	case FilmProperty::INTEROP:
 		update_standards();
 		set_standard();
 		setup_dcp_name();
-		_markers->Enable(!_film->interop());
+		setup_sensitivity();
 		break;
 	case FilmProperty::VIDEO_ENCODING:
 		set_standard();
@@ -500,9 +508,10 @@ DCPPanel::film_changed(FilmProperty p)
 		setup_sensitivity();
 		film_changed(FilmProperty::VIDEO_BIT_RATE);
 		break;
-	case FilmProperty::LIMIT_TO_SMPTE_BV20:
+	case FilmProperty::SMPTE_PROFILE:
 		update_standards();
 		set_standard();
+		setup_sensitivity();
 		break;
 	case FilmProperty::AUDIO_PROCESSOR:
 		if (_film->audio_processor()) {
@@ -682,10 +691,10 @@ DCPPanel::set_film(shared_ptr<Film> film)
 	film_changed(FilmProperty::AUDIO_PROCESSOR);
 	film_changed(FilmProperty::REEL_TYPE);
 	film_changed(FilmProperty::REEL_LENGTH);
-	film_changed(FilmProperty::REENCODE_J2K);
+	film_changed(FilmProperty::REUSE_BEHAVIOUR);
 	film_changed(FilmProperty::AUDIO_LANGUAGE);
 	film_changed(FilmProperty::AUDIO_FRAME_RATE);
-	film_changed(FilmProperty::LIMIT_TO_SMPTE_BV20);
+	film_changed(FilmProperty::SMPTE_PROFILE);
 
 	set_general_sensitivity(static_cast<bool>(_film));
 }
@@ -713,7 +722,7 @@ DCPPanel::setup_sensitivity()
 	_edit_audio_language->Enable   (_enable_audio_language->GetValue());
 	_encrypted->Enable             (_generally_sensitive);
 	_encryption_settings->Enable   (_generally_sensitive && _encrypted->GetValue());
-	_markers->Enable               (_generally_sensitive && _film && !_film->interop());
+	_markers->Enable               (_generally_sensitive && _film && !_film->interop() && _film->smpte_profile() != dcp::Profile::SMPTE_A);
 	_metadata->Enable              (_generally_sensitive);
 	_reels->Enable                 (_generally_sensitive && _film);
 	_frame_rate_choice->Enable     (_generally_sensitive && _film && _film->dcp_video_references().empty() && !_film->contains_atmos_content());
@@ -738,7 +747,7 @@ DCPPanel::setup_sensitivity()
 		_standard->size() > 1
 	);
 
-	_reencode_j2k->Enable          (_generally_sensitive && _film);
+	_j2k_reuse->Enable             (_generally_sensitive && _film);
 	_show_audio->Enable            (_generally_sensitive && _film);
 
 	if (_audio_sample_rate) {
@@ -804,13 +813,13 @@ DCPPanel::three_d_changed()
 
 
 void
-DCPPanel::reencode_j2k_changed()
+DCPPanel::j2k_reuse_changed()
 {
 	if (!_film) {
 		return;
 	}
 
-	_film->set_reencode_j2k(_reencode_j2k->GetValue());
+	_film->set_reuse_behaviour(dcpomatic::film::reuse_behaviour_from_string(_j2k_reuse->get_data().get_value_or("re-encode")));
 }
 
 
@@ -827,11 +836,11 @@ DCPPanel::config_changed(Config::Property p)
 		if (_film) {
 			film_changed(FilmProperty::AUDIO_PROCESSOR);
 		}
-	} else if (p == Config::ALLOW_SMPTE_BV20) {
+	} else if (p == Config::ALLOW_ALL_SMPTE_PROFILES) {
 		update_standards();
 		if (_film) {
 			film_changed(FilmProperty::INTEROP);
-			film_changed(FilmProperty::LIMIT_TO_SMPTE_BV20);
+			film_changed(FilmProperty::SMPTE_PROFILE);
 		}
 	} else if (p == Config::ISDCF_NAME_PART_LENGTH || p == Config::ADD_MULTIPLE_OPEN_TEXT_LANGUAGES_TO_ISDCF_NAME) {
 		setup_dcp_name();
@@ -882,7 +891,14 @@ DCPPanel::make_video_panel()
 	_video_bit_rate = new SpinCtrl(panel);
 	_mbits_label = create_label(panel, _("Mbit/s"), false);
 
-	_reencode_j2k = new CheckBox(panel, _("Re-encode JPEG2000 data from input"));
+	/// TRANSLATORS: Here the label and the choice together form a sentence, e.g.
+	/// "Reuse JPEG2000 data by re-encoding".  Hopefully that can be translated
+	/// reasonably - let met know if not.
+	_j2k_reuse_label = create_label(panel, _("Reuse JPEG2000 data by"), true);
+	_j2k_reuse = new Choice(panel);
+	_j2k_reuse->add_entry(_("re-encoding"), dcpomatic::film::reuse_behaviour_to_string(Film::ReuseBehaviour::RE_ENCODE));
+	_j2k_reuse->add_entry(_("re-wrapping"), dcpomatic::film::reuse_behaviour_to_string(Film::ReuseBehaviour::RE_WRAP));
+	_j2k_reuse->add_entry(_("copying"), dcpomatic::film::reuse_behaviour_to_string(Film::ReuseBehaviour::COPY));
 
 	_container->Bind	(wxEVT_CHOICE,	  boost::bind(&DCPPanel::container_changed, this));
 	_frame_rate_choice->Bind(wxEVT_CHOICE,	  boost::bind(&DCPPanel::frame_rate_choice_changed, this));
@@ -893,7 +909,7 @@ DCPPanel::make_video_panel()
 	_video_bit_rate->Bind	(wxEVT_TEXT,     boost::bind(&DCPPanel::video_bit_rate_changed, this));
 	_resolution->Bind       (wxEVT_CHOICE,   boost::bind(&DCPPanel::resolution_changed, this));
 	_three_d->bind(&DCPPanel::three_d_changed, this);
-	_reencode_j2k->bind(&DCPPanel::reencode_j2k_changed, this);
+	_j2k_reuse->bind(&DCPPanel::j2k_reuse_changed, this);
 
 	for (auto i: Config::instance()->allowed_dcp_frame_rates()) {
 		_frame_rate_choice->add_entry(boost::lexical_cast<string>(i));
@@ -944,7 +960,10 @@ DCPPanel::add_video_panel_to_grid()
 	add_label_to_sizer(s, _mbits_label, false, 0, wxLEFT | wxALIGN_CENTER_VERTICAL);
 	_video_grid->Add(s, wxGBPosition(r, 1), wxDefaultSpan);
 	++r;
-	_video_grid->Add(_reencode_j2k, wxGBPosition(r, 0), wxGBSpan(1, 3));
+
+	add_label_to_sizer(_video_grid, _j2k_reuse_label, true, wxGBPosition(r, 0));
+	_video_grid->Add(_j2k_reuse, wxGBPosition(r, 1), wxGBSpan(1, 2));
+	++r;
 }
 
 

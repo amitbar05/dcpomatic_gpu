@@ -1,7 +1,7 @@
 /*
     GPU (Slang/Vulkan) JPEG2000 encoder thread for DCP-o-matic.
 
-    Drop-in sibling of CPUJ2KEncoderThread / GrokJ2KEncoderThread: a synchronous
+    Drop-in sibling of OpenJPEGJ2KEncoderThread / GrokJ2KEncoderThread: a synchronous
     encoder thread whose encode() routes each frame to the external GPU encoder
     (frame_server.py) over a Unix-domain socket and returns the .j2c bytes for
     libdcp to wrap into the picture MXF.

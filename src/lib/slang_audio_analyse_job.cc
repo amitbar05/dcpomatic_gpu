@@ -288,7 +288,8 @@ slang_audio_socket()
 
 
 SlangAudioAnalyseJob::SlangAudioAnalyseJob(shared_ptr<const Film> film)
-	: Job(film)
+	: Job()
+	, _film(film)
 	, _client(new SlangFrameClient(slang_audio_socket()))
 {
 	/* Job::cancel() interrupts and JOINS this thread from the UI thread; the

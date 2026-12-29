@@ -33,22 +33,21 @@ static_deps = (
     "libglib-2.0-0.dll",
     "libgobject-2.0-0.dll",
     "libiconv-2.dll",
-    "libjpeg-9.dll",
     "libpng16-16.dll",
     "libsigc-2.0-0.dll",
     "libsndfile-1.dll",
     "libssh.dll",
     "libstdc++-6.dll",
     "zlib1.dll",
-    "libjpeg-9.dll",
-    "wxbase317u_gcc_custom.dll",
-    "wxmsw317u_core_gcc_custom.dll",
-    "wxmsw317u_adv_gcc_custom.dll",
-    "wxmsw317u_richtext_gcc_custom.dll",
-    "wxmsw317u_html_gcc_custom.dll",
-    "wxmsw317u_gl_gcc_custom.dll",
-    "wxmsw317u_propgrid_gcc_custom.dll",
-    "wxbase317u_xml_gcc_custom.dll",
+    "libjpeg-10.dll",
+    "wxbase334u_gcc_custom.dll",
+    "wxmsw334u_core_gcc_custom.dll",
+    "wxmsw334u_adv_gcc_custom.dll",
+    "wxmsw334u_richtext_gcc_custom.dll",
+    "wxmsw334u_html_gcc_custom.dll",
+    "wxmsw334u_gl_gcc_custom.dll",
+    "wxmsw334u_propgrid_gcc_custom.dll",
+    "wxbase334u_xml_gcc_custom.dll",
     "libcairo-2.dll",
     "libfreetype-6.dll",
     "libgthread-2.0-0.dll",
@@ -59,8 +58,8 @@ static_deps = (
     "libpangoft2-1.0-0.dll",
     "libtiff-6.dll",
     "libglibmm-2.4-1.dll",
-    "libxml++-2.6-2.dll",
-    "libxml2-2.dll",
+    "libxml++-5.0-1.dll",
+    "libxml2-16.dll",
     "libpixman-1-0.dll",
     "libfontconfig-1.dll",
     "libexpat-1.dll",
@@ -69,30 +68,32 @@ static_deps = (
     "libxmlsec1-openssl.dll",
     "libexslt-0.dll",
     "libxslt-1.dll",
-    "libffi-7.dll",
+    "libffi-8.dll",
     "openssl.exe",
     "libcurl-4.dll",
     "libzip.dll",
     "libcairomm-1.0-1.dll",
     "libpangomm-1.4-1.dll",
     "libsamplerate-0.dll",
-    "libnettle-8.dll",
-    "icuuc66.dll",
-    "icudt66.dll",
-    "icuin66.dll",
-    "liblzma-5.dll",
-    "libpcre-1.dll",
+    "libnettle-9.dll",
+    "icuuc78.dll",
+    "icudt78.dll",
+    "icuin78.dll",
+    "liblzma.dll",
+    "libpcre2-16-0.dll",
+    "libpcre2-8-0.dll",
+    "libpcre2-posix-3.dll",
     "libharfbuzz-0.dll",
     "libwinpthread-1.dll",
     "libgnutls-30.dll",
     "libgmp-10.dll",
-    "libhogweed-6.dll",
+    "libhogweed-7.dll",
     "libidn2-0.dll",
-    "libunistring-2.dll",
+    "libunistring-5.dll",
     "libssh2-1.dll",
     "libgcrypt-20.dll",
     "libgpg-error-0.dll",
-    "libx264-155.dll",
+    "libx264-165.dll",
     "libwebp-7.dll",
     "GLEW.dll",
     "libdav1d.dll",
@@ -105,6 +106,12 @@ static_deps = (
     "libhpdf.dll",
     "libltdl-7.dll",
     "libdl.dll",
+    "libwebpdemux-2.dll",
+    "libnghttp2-14.dll",
+    "libpsl-5.dll",
+    "libzstd.dll",
+    "libssp-0.dll",
+    "libdeflate.dll"
 )
 
 fonts = (
@@ -288,7 +295,7 @@ def write_installer(bits, dcpomatic_version, debug, disk, variant):
         print('SetOutPath "$INSTDIR\\bin"', file=f)
         print('WriteUninstaller "$INSTDIR\\Uninstall.exe"', file=f)
 
-        for lib in ['chrono', 'filesystem', 'system', 'thread', 'date_time', 'locale', 'regex']:
+        for lib in ['chrono', 'filesystem', 'thread', 'date_time', 'locale', 'regex']:
             print('File "%%static_deps%%/bin/libboost_%s-mt-x%d.dll"' % (lib, bits), file=f)
 
         for dep in static_deps:
@@ -296,10 +303,10 @@ def write_installer(bits, dcpomatic_version, debug, disk, variant):
 
         if bits == 32:
             print('File "%static_deps%/bin/libgcc_s_sjlj-1.dll"', file=f)
-            print('File "%static_deps%/bin/libcrypto-3.dll"', file=f)
+            print('File "%static_deps%/bin/libcrypto-4.dll"', file=f)
         else:
             print('File "%static_deps%/bin/libgcc_s_seh-1.dll"', file=f)
-            print('File "%static_deps%/bin/libcrypto-3-x64.dll"', file=f)
+            print('File "%static_deps%/bin/libcrypto-4-x64.dll"', file=f)
 
         if disk:
             print('File "%static_deps%/bin/libnanomsg.dll"', file=f)
@@ -308,6 +315,12 @@ def write_installer(bits, dcpomatic_version, debug, disk, variant):
             print('File "%static_deps%/bin/libtermcap.dll"', file=f)
             print('File "%static_deps%/bin/libreadline8.dll"', file=f)
             print('File "%static_deps%/bin/libmman.dll"', file=f)
+
+        # The ones in static_deps are the ones built by hand with MSVC,
+        # so we want these rather than the ones in cdist_deps.
+        print('File "%static_deps%/bin/gail.dll"', file=f)
+        print('File "%static_deps%/bin/gail_cuda12.dll"', file=f)
+        print('File "%static_deps%/bin/gail_cuda13.dll"', file=f)
 
         print('File /oname=dcpomatic2_verify_cli.exe "%cdist_deps%/bin/dcpverify.exe"', file=f)
         print('File /oname=dcpomatic2_kdm_inspect.exe "%cdist_deps%/bin/dcpkdm.exe"', file=f)
@@ -319,14 +332,13 @@ def write_installer(bits, dcpomatic_version, debug, disk, variant):
             print('File "%cdist_deps%/lib/libblockdev.dll"', file=f)
             print('File "%cdist_deps%/lib/liblwext4.dll"', file=f)
 
-        print('File "%cdist_deps%/bin/avcodec-61.dll"', file=f)
-        print('File "%cdist_deps%/bin/avfilter-10.dll"', file=f)
-        print('File "%cdist_deps%/bin/avformat-61.dll"', file=f)
-        print('File "%cdist_deps%/bin/avutil-59.dll"', file=f)
-        print('File "%cdist_deps%/bin/avdevice-61.dll"', file=f)
-        print('File "%cdist_deps%/bin/postproc-58.dll"', file=f)
-        print('File "%cdist_deps%/bin/swresample-5.dll"', file=f)
-        print('File "%cdist_deps%/bin/swscale-8.dll"', file=f)
+        print('File "%cdist_deps%/bin/avcodec-62.dll"', file=f)
+        print('File "%cdist_deps%/bin/avfilter-11.dll"', file=f)
+        print('File "%cdist_deps%/bin/avformat-62.dll"', file=f)
+        print('File "%cdist_deps%/bin/avutil-60.dll"', file=f)
+        print('File "%cdist_deps%/bin/avdevice-62.dll"', file=f)
+        print('File "%cdist_deps%/bin/swresample-6.dll"', file=f)
+        print('File "%cdist_deps%/bin/swscale-9.dll"', file=f)
         print('File "%cdist_deps%/bin/dcp-1.0.dll"', file=f)
         print('File "%cdist_deps%/bin/cxml-0.dll"', file=f)
         print('File "%cdist_deps%/bin/sub-1.0.dll"', file=f)
@@ -354,7 +366,7 @@ def write_installer(bits, dcpomatic_version, debug, disk, variant):
             print(f'File "%binaries%/src/wx/mo/{language}_{country}/libdcpomatic2-wx.mo"', file=f)
             print(f'File "%binaries%/src/tools/mo/{language}_{country}/dcpomatic2.mo"', file=f)
             if wx:
-                print(f'File "%static_deps%/share/locale/{lc}/LC_MESSAGES/wxstd-3.1.mo"', file=f)
+                print(f'File "%static_deps%/share/locale/{lc}/LC_MESSAGES/wxstd-3.3.mo"', file=f)
 
         language('fr', 'FR')
         language('it', 'IT')
@@ -378,7 +390,7 @@ def write_installer(bits, dcpomatic_version, debug, disk, variant):
         language('hu', 'HU', wx=False, full=True)
         language('ja', 'JP', wx=False, full=True)
         language('fa', 'IR', wx=False, full=True)
-        print('File /oname=wxstd-3.1.mo "%binaries%/src/wx/mo/fa_IR/wxstd.mo"', file=f)
+        print('File /oname=wxstd-3.3.mo "%binaries%/src/wx/mo/fa_IR/wxstd.mo"', file=f)
 
         print('SetOutPath "$INSTDIR"', file=f)
 

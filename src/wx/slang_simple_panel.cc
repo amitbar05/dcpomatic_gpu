@@ -47,6 +47,7 @@
 #include "lib/ratio.h"
 #include "lib/signal_manager.h"
 #include "lib/slang_audio_analyse_job.h"
+#include "lib/slang_bitrate_probe_job.h"
 #include "lib/text_content.h"
 #include "lib/video_content.h"
 #include <dcp/filesystem.h>
@@ -1697,6 +1698,31 @@ SlangSimplePanel::apply_simple_defaults()
 }
 
 
+bool
+SlangSimplePanel::job_is_this_films(shared_ptr<const Job> job)
+{
+	if (!_film) {
+		return false;
+	}
+	if (auto transcode = dynamic_pointer_cast<const DCPTranscodeJob>(job)) {
+		return transcode->film() == _film;
+	}
+	if (auto analyse = dynamic_pointer_cast<const SlangAudioAnalyseJob>(job)) {
+		return analyse->film() == _film;
+	}
+	if (auto probe = dynamic_pointer_cast<const SlangBitrateProbeJob>(job)) {
+		return probe->film() == _film;
+	}
+	if (dynamic_pointer_cast<const ExamineContentJob>(job)) {
+		/* Not by its content: upstream adds content to the film only once
+		 * its examination has finished, so a running job's content is not in
+		 * the film's list yet. */
+		return _film->started_examine_job(job);
+	}
+	return false;
+}
+
+
 void
 SlangSimplePanel::job_added(weak_ptr<Job> weak)
 {
@@ -1704,7 +1730,7 @@ SlangSimplePanel::job_added(weak_ptr<Job> weak)
 	/* Only this screen's film: JobAdded is global, and a job queued against
 	 * another film (the batch converter, a second window) must not take over
 	 * this one's Sound card. */
-	if (!job || job->film() != _film) {
+	if (!job || !job_is_this_films(job)) {
 		return;
 	}
 
@@ -1818,8 +1844,8 @@ SlangSimplePanel::poll_analysis()
 {
 	auto job = _analysis_job.lock();
 	/* Keyed on the FILM as well as the job: a job outliving the film it measured
-	 * must not drive this screen (see set_film()).  Job::film() is the same
-	 * weak-pointer comparison the export chain already makes. */
+	 * must not drive this screen (see set_film()).  The job's film() is the same
+	 * shared-pointer comparison the export chain already makes. */
 	if (!job || job->finished() || job->film() != _film) {
 		_analysis_timer.Stop();
 		_pipeline->set_analysing(false, {});
@@ -2409,7 +2435,7 @@ SlangSimplePanel::change_output_folder()
 		auto const jobs_busy = std::any_of(
 			jobs.begin(), jobs.end(),
 			[this](shared_ptr<const Job> job) {
-				return !job->finished() && _film && job->film() == _film;
+				return !job->finished() && job_is_this_films(job);
 			});
 		if (jobs_busy) {
 			error_dialog(
@@ -3163,7 +3189,7 @@ SlangSimplePanel::update_action_row()
 	auto measuring = false;
 	auto const jobs = JobManager::instance()->get();
 	for (auto job: jobs) {
-		if (job->finished() || !_film || job->film() != _film) {
+		if (job->finished() || !job_is_this_films(job)) {
 			continue;
 		}
 		if (dynamic_pointer_cast<ExamineContentJob>(job)) {
@@ -3195,7 +3221,7 @@ SlangSimplePanel::update_action_row()
 			jobs.begin(), jobs.end(),
 			[this](shared_ptr<const Job> job) {
 				return (!job->finished() || job->finished_in_error())
-					&& _film && job->film() == _film;
+					&& job_is_this_films(job);
 			});
 		if (_progress_card->IsShown() != show) {
 			_progress_card->Show(show);

@@ -166,7 +166,6 @@ function copy_libs {
     copy_lib_root libavutil "$dest"
     copy_lib_root libavcodec "$dest"
     copy_lib_root libswscale "$dest"
-    copy_lib_root libpostproc "$dest"
     copy_lib_root libswresample "$dest"
     copy_lib_root liblwext4 "$dest"
     copy_lib_root libblockdev "$dest"
@@ -174,12 +173,16 @@ function copy_libs {
     copy $ROOT src/$SOURCE_NAME/build/src/lib/libdcpomatic2.dylib "$dest"
     copy $ROOT src/$SOURCE_NAME/build/src/wx/libdcpomatic2-wx.dylib "$dest"
     copy_lib_env libboost_atomic "$dest"
-    copy_lib_env libboost_system "$dest"
-    copy_lib_env libboost_filesystem "$dest"
-    copy_lib_env libboost_thread "$dest"
+    copy_lib_env libboost_charconv "$dest"
+    copy_lib_env libboost_chrono "$dest"
+    copy_lib_env libboost_container "$dest"
+    copy_lib_env libboost_context "$dest"
     copy_lib_env libboost_date_time "$dest"
+    copy_lib_env libboost_filesystem "$dest"
     copy_lib_env libboost_locale "$dest"
+    copy_lib_env libboost_process "$dest"
     copy_lib_env libboost_regex "$dest"
+    copy_lib_env libboost_thread "$dest"
     copy_lib_env libxml++ "$dest"
     copy_lib_env libxslt "$dest"
     copy_lib_env libxml2 "$dest"
@@ -260,6 +263,7 @@ function copy_resources {
     cp $source/graphics/osx/preferences/advanced*.png "$dest"
     cp $source/graphics/osx/preferences/locations*.png "$dest"
     cp $source/graphics/osx/preferences/non_standard*.png "$dest"
+    cp $source/graphics/osx/preferences/gpu*.png "$dest"
     cp $source/fonts/LiberationSans-Regular.ttf "$dest"
     cp $source/fonts/LiberationSans-Italic.ttf "$dest"
     cp $source/fonts/LiberationSans-Bold.ttf "$dest"
@@ -314,7 +318,9 @@ function relink_relative {
 				changes="$changes -change $dep @executable_path/../Frameworks/$base"
 			done
 			if test "x$changes" != "x"; then
+				set -e
 				install_name_tool $changes -id `basename "$obj"` "$obj"
+				set +e
 			fi
 		done
 	done
@@ -336,7 +342,9 @@ function relink_absolute {
 			deps=`otool -arch $arch -L "$obj" | awk '{print $1}' | egrep "($to_relink)" | egrep "($ENV|$ROOT|boost|libicu|libssh)"`
 			for dep in $deps; do
 				base=`basename $dep`
+				set -e
 				install_name_tool -change "$dep" "$target"/$base -id `basename "$obj"` "$obj"
+				set +e
 			done
 		done
 	done

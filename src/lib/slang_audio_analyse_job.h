@@ -39,6 +39,7 @@
 
 
 class AudioBuffers;
+class Film;
 class SlangFrameClient;
 
 
@@ -72,6 +73,9 @@ public:
 	explicit SlangAudioAnalyseJob(std::shared_ptr<const Film> film);
 	~SlangAudioAnalyseJob();
 
+	std::shared_ptr<const Film> film() const {
+		return _film;
+	}
 	std::string name() const override;
 	std::string json_name() const override;
 	void run() override;
@@ -200,6 +204,10 @@ private:
 	 *  measured mix, in dB. */
 	void finish_channel_stats(double prior);
 
+	/** The film being measured.  Job used to hold this (and pass it to the
+	 *  constructor) until upstream 2.19 made Job film-less, so the job keeps
+	 *  its own reference now. */
+	std::shared_ptr<const Film> _film;
 	std::unique_ptr<SlangFrameClient> _client;
 	std::vector<float> _batch;           ///< accumulated interleaved samples
 	int64_t _batch_frames = 0;           ///< frames buffered in _batch

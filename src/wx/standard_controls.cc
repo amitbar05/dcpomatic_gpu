@@ -33,7 +33,7 @@ using std::shared_ptr;
 
 
 StandardControls::StandardControls(wxWindow* parent, FilmViewer& viewer, bool editor_controls)
-	: Controls (parent, viewer, editor_controls)
+	: Controls(parent, viewer, editor_controls)
 	, _play_button (new wxToggleButton(this, wxID_ANY, _("Play")))
 {
 	_button_sizer->Add (_play_button, 0, wxALL | wxALIGN_CENTER_VERTICAL, 2);
@@ -88,18 +88,3 @@ StandardControls::setup_sensitivity ()
 	_play_button->Enable (_film && !_film->content().empty() && !active_job);
 }
 
-
-void
-StandardControls::play ()
-{
-	_play_button->SetValue (true);
-	play_clicked ();
-}
-
-
-void
-StandardControls::stop ()
-{
-	_play_button->SetValue (false);
-	play_clicked ();
-}

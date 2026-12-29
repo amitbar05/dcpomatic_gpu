@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2024 Carl Hetherington <cth@carlh.net>
+    Copyright (C) 2026 Carl Hetherington <cth@carlh.net>
 
     This file is part of DCP-o-matic.
 
@@ -19,73 +19,23 @@
 */
 
 
-#include "dcpomatic_time.h"
+#include "response.h"
 #include "server.h"
-#include "signaller.h"
-#include <boost/signals2.hpp>
 
 
-class Response
-{
-public:
-	Response(int code);
-	Response(int code, std::string payload);
-
-	enum class Type {
-		HTML,
-		JSON
-	};
-
-	void add_header(std::string key, std::string value);
-	void set_type(Type type) {
-		_type = type;
-	}
-
-	void send(std::shared_ptr<Socket> socket);
-
-	static Response ERROR_404;
-
-private:
-	int _code;
-
-	Type _type = Type::HTML;
-	std::string _payload;
-	std::vector<std::pair<std::string, std::string>> _headers;
-};
-
-
-class HTTPServer : public Server, public Signaller
+class HTTPServer : public Server
 {
 public:
 	explicit HTTPServer(int port, int timeout = 30);
 
-	boost::signals2::signal<void ()> Play;
-	boost::signals2::signal<void ()> Stop;
-
-	void set_playing(bool playing) {
-		boost::mutex::scoped_lock lm(_mutex);
-		_playing = playing;
-	}
-
-	void set_position(dcpomatic::DCPTime position) {
-		boost::mutex::scoped_lock lm(_mutex);
-		_position = position;
-	}
-
-	void set_dcp_name(std::string name) {
-		boost::mutex::scoped_lock lm(_mutex);
-		_dcp_name = name;
-	}
+protected:
+	virtual Response get_request(std::string const& url);
+	virtual Response post_request(std::string const& url, std::string const& body);
+	virtual Response delete_request(std::string const& url);
 
 private:
 	void handle(std::shared_ptr<Socket> socket) override;
-	Response request(std::vector<std::string> const& request);
-	Response get(std::string const& url);
-	Response post(std::string const& url);
+	Response request(std::vector<std::string> const& request, std::string const& body);
 
-	boost::mutex _mutex;
-	bool _playing = false;
-	dcpomatic::DCPTime _position;
-	std::string _dcp_name;
 };
 

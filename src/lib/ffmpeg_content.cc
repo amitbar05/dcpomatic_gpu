@@ -250,7 +250,7 @@ FFmpegContent::as_xml(xmlpp::Element* element, bool with_paths, PathBehaviour pa
 
 
 void
-FFmpegContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool tolerant)
+FFmpegContent::examine(shared_ptr<Job> job, bool tolerant)
 {
 	ContentChangeSignaller cc1(this, FFmpegContentProperty::SUBTITLE_STREAMS);
 	ContentChangeSignaller cc2(this, FFmpegContentProperty::SUBTITLE_STREAM);
@@ -259,13 +259,13 @@ FFmpegContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool to
 		job->set_progress_unknown();
 	}
 
-	Content::examine(film, job, tolerant);
+	Content::examine(job, tolerant);
 
 	auto examiner = make_shared<FFmpegExaminer>(shared_from_this(), job);
 
 	if (examiner->has_video()) {
 		video = make_shared<VideoContent>(this);
-		video->take_from_examiner(film, examiner);
+		video->take_from_examiner(examiner);
 	}
 
 	auto first_path = path(0);
@@ -301,22 +301,9 @@ FFmpegContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool to
 
 		if (!examiner->audio_streams().empty()) {
 			audio = make_shared<AudioContent>(this);
-
 			for (auto i: examiner->audio_streams()) {
 				audio->add_stream(i);
 			}
-
-			auto audio_stream = examiner->audio_streams().front();
-			auto mapping = audio_stream->mapping();
-			auto const processor = film ? film->audio_processor() : nullptr;
-			mapping.make_default(processor, first_path);
-			if (channel_layout_equals(audio_stream->channel_layout, AV_CHANNEL_LAYOUT_7POINT1) && !processor && mapping.output_channels() >= static_cast<int>(dcp::Channel::BSR)) {
-				mapping.map_to_single_output(4, dcp::Channel::BSL, 1);
-				mapping.map_to_single_output(5, dcp::Channel::BSR, 1);
-				mapping.map_to_single_output(6, dcp::Channel::LS, 1);
-				mapping.map_to_single_output(7, dcp::Channel::RS, 1);
-			}
-			audio_stream->set_mapping(mapping);
 		}
 
 		_subtitle_streams = examiner->subtitle_streams();
@@ -336,10 +323,35 @@ FFmpegContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool to
 		/* FFmpeg has detected this file as 29.97 and the examiner thinks it is using "soft" 2:3 pulldown (telecine).
 		 * This means we can treat it as a 23.976fps file.
 		 */
-		set_video_frame_rate(film, 24000.0 / 1001);
+		set_video_frame_rate(24000.0 / 1001);
 		video->set_length(video->length() * 24.0 / 30);
 	}
 }
+
+
+void
+FFmpegContent::prepare_for_add_to_film(shared_ptr<const Film> film)
+{
+	auto first_path = path(0);
+
+	boost::mutex::scoped_lock lm(_mutex);
+
+	if (audio && !audio->streams().empty()) {
+		auto as = dynamic_pointer_cast<FFmpegAudioStream>(audio->streams().front());
+		DCPOMATIC_ASSERT(as);
+		auto mapping = as->mapping();
+		mapping.make_default(film->audio_processor(), first_path);
+		auto processor = film->audio_processor();
+		if (channel_layout_equals(as->channel_layout, AV_CHANNEL_LAYOUT_7POINT1) && !processor && mapping.output_channels() >= static_cast<int>(dcp::Channel::BSR)) {
+			mapping.map_to_single_output(4, dcp::Channel::BSL, 1);
+			mapping.map_to_single_output(5, dcp::Channel::BSR, 1);
+			mapping.map_to_single_output(6, dcp::Channel::LS, 1);
+			mapping.map_to_single_output(7, dcp::Channel::RS, 1);
+		}
+		as->set_mapping(mapping);
+	}
+}
+
 
 
 string
@@ -663,21 +675,13 @@ FFmpegContent::add_properties(shared_ptr<const Film> film, list<UserProperty>& p
 			_("SMPTE 2085, Y'D'zD'x"),
 			_("Chroma-derived non-constant luminance"),
 			_("Chroma-derived constant luminance"),
-#ifdef DCPOMATIC_FFMPEG_8
                         _("BT2100"),
                         _("SMPTE ST 2128, IPT-C2"),
                         _("YCgCo-R, even addition"),
                         _("YCgCo-R, odd addition")
-#else
-			_("BT2100")
-#endif
 		};
 
-#ifdef DCPOMATIC_FFMPEG_8
 		DCPOMATIC_ASSERT(AVCOL_SPC_NB == 18);
-#else
-		DCPOMATIC_ASSERT(AVCOL_SPC_NB == 15);
-#endif
 
 		p.push_back(UserProperty(UserProperty::VIDEO, _("Colourspace"), spaces[_colorspace.get_value_or(AVCOL_SPC_UNSPECIFIED)]));
 

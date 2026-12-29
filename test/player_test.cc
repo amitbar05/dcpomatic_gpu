@@ -265,7 +265,11 @@ BOOST_AUTO_TEST_CASE(player_seek_test2)
 		write_image(
 			video.first->image(force(AV_PIX_FMT_RGB24), VideoRange::FULL, true), fmt::format("build/test/player_seek_test2_{}.png", i)
 			);
+#ifdef DCPOMATIC_WINDOWS
+		check_image(TestPaths::private_data() / "windows" / fmt::format("player_seek_test2_{}.png", i), fmt::format("build/test/player_seek_test2_{}.png", i), 14.08);
+#else
 		check_image(TestPaths::private_data() / fmt::format("player_seek_test2_{}.png", i), fmt::format("build/test/player_seek_test2_{}.png", i), 14.08);
+#endif
 	}
 }
 
@@ -283,7 +287,7 @@ BOOST_AUTO_TEST_CASE(player_trim_test)
        BOOST_REQUIRE(!wait_for_jobs());
        B->video->set_length(10 * 24);
        B->set_position(film, DCPTime::from_seconds(10));
-       B->set_trim_start(film, ContentTime::from_seconds(2));
+       B->set_trim_start(ContentTime::from_seconds(2));
 
        make_and_verify_dcp(film);
 }
@@ -350,7 +354,7 @@ BOOST_AUTO_TEST_CASE(player_trim_crash)
 	/* Wait for the butler to fill */
 	dcpomatic_sleep_seconds(5);
 
-	boon->set_trim_start(film, ContentTime::from_seconds(5));
+	boon->set_trim_start(ContentTime::from_seconds(5));
 
 	butler->seek(DCPTime(), true);
 
@@ -368,7 +372,7 @@ BOOST_AUTO_TEST_CASE(player_silence_crash)
 
 	auto sine = content_factory("test/data/impulse_train.wav")[0];
 	auto film = new_test_film("player_silence_crash", { sine }, &cl);
-	sine->set_video_frame_rate(film, 23.976);
+	sine->set_video_frame_rate(23.976);
 	make_and_verify_dcp(film, {dcp::VerificationNote::Code::MISSING_CPL_METADATA});
 
 	cl.run();
@@ -571,7 +575,7 @@ BOOST_AUTO_TEST_CASE(trimmed_sound_mix_bug_13)
 	A->audio->set_gain(-12);
 	B->set_position(film, DCPTime());
 	B->audio->set_gain(-12);
-	B->set_trim_start(film, ContentTime(13));
+	B->set_trim_start(ContentTime(13));
 
 	make_and_verify_dcp(film, { dcp::VerificationNote::Code::MISSING_CPL_METADATA });
 	check_mxf_audio_file("test/data/trimmed_sound_mix_bug_13.mxf", dcp_file(film, "pcm_"));
@@ -588,10 +592,10 @@ BOOST_AUTO_TEST_CASE(trimmed_sound_mix_bug_13_frame_rate_change)
 	A->audio->set_gain(-12);
 	B->set_position(film, DCPTime());
 	B->audio->set_gain(-12);
-	B->set_trim_start(film, ContentTime(13));
+	B->set_trim_start(ContentTime(13));
 
-	A->set_video_frame_rate(film, 24);
-	B->set_video_frame_rate(film, 24);
+	A->set_video_frame_rate(24);
+	B->set_video_frame_rate(24);
 	film->set_video_frame_rate(25);
 	film->set_audio_channels(16);
 
@@ -765,7 +769,7 @@ BOOST_AUTO_TEST_CASE(frames_are_copied_correctly_for_low_frame_rates)
 	auto content = content_factory("test/data/flat_red.png");
 	auto film = new_test_film("frames_are_copied_correctly_for_low_frame_rates", content);
 
-	content[0]->set_video_frame_rate(film, 10);
+	content[0]->set_video_frame_rate(10);
 	film->set_video_frame_rate(30);
 
 	Player player(film, Image::Alignment::COMPACT, false);
@@ -816,7 +820,7 @@ BOOST_AUTO_TEST_CASE(test_fill_audio_at_end)
 {
 	auto content = content_factory(TestPaths::private_data() / "Video Ts-1.m4v");
 	auto film = new_test_film("test_fill_audio_at_end", content);
-	content[0]->set_trim_start(film, ContentTime::from_seconds((60 + 42) * 60));
+	content[0]->set_trim_start(ContentTime::from_seconds((60 + 42) * 60));
 
 	make_and_verify_dcp(film, {});
 }

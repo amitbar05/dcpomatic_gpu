@@ -32,7 +32,9 @@
 #include "encode_server_finder.h"
 #include "exceptions.h"
 #include "film.h"
-#include "cpu_j2k_encoder_thread.h"
+#ifdef DCPOMATIC_GAIL
+#include "gail_j2k_encoder_thread.h"
+#endif
 #ifdef DCPOMATIC_GROK
 #include "grok/context.h"
 #include "grok_j2k_encoder_thread.h"
@@ -41,30 +43,28 @@
 #include "slang_config.h"
 #include "slang_j2k_encoder_thread.h"
 #endif
-#include "remote_j2k_encoder_thread.h"
 #include "j2k_encoder.h"
 #include "log.h"
+#include "openjpeg_j2k_encoder_thread.h"
 #include "player_video.h"
+#include "remote_j2k_encoder_thread.h"
 #include "util.h"
 #include "writer.h"
 #include <libcxml/cxml.h>
 #include <fmt/format.h>
 #include <algorithm>
-#include <iostream>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
 #include "i18n.h"
 
 
-using std::cout;
 using std::dynamic_pointer_cast;
 using std::exception;
 using std::list;
 using std::make_shared;
 using std::shared_ptr;
-using std::weak_ptr;
-using boost::optional;
 using dcp::Data;
 using namespace dcpomatic;
 
@@ -105,11 +105,15 @@ J2KEncoder::J2KEncoder(shared_ptr<const Film> film, Writer& writer)
 #ifdef DCPOMATIC_GROK
 	, _give_up(false)
 #endif
+#ifdef DCPOMATIC_GAIL
+	, _gail(film)
+#endif
 {
 #ifdef DCPOMATIC_GROK
 	auto grok = Config::instance()->grok();
 	_dcpomatic_context = new grk_plugin::DcpomaticContext(film, writer, _history, grok.binary_location);
-	if (grok.enable) {
+	auto config = Config::instance();
+	if (config->enable_gpu() && config->gpu_library() == GPULibrary::GROK) {
 		_context = new grk_plugin::GrokContext(_dcpomatic_context);
 	}
 #endif
@@ -145,18 +149,24 @@ void
 J2KEncoder::servers_list_changed()
 {
 	auto config = Config::instance();
-#ifdef DCPOMATIC_GROK
-	auto const grok_enable = config->grok().enable;
-#else
-	auto const grok_enable = false;
-#endif
+
+	int openjpeg = 0;
+	int gpu = 0;
+
+	if (config->enable_gpu() && config->gpu_library() == GPULibrary::METAL) {
+		/* Metal (via OpenJPEG) */
+		openjpeg = config->master_encoding_threads();
+	} else if (config->enable_gpu()) {
+		/* Other GPU */
+		gpu = config->master_encoding_threads();
+	} else {
+		openjpeg = config->master_encoding_threads();
+	}
+
 #ifdef DCPOMATIC_SLANG
-	/* GUI/config switch (Preferences → GPU (Slang)) or the original env
-	 * flag — either enables the GPU path. */
+	/* GUI/config switch (Preferences -> GPU (Slang)) or the original env
+	 * flag -- either enables the GPU path. */
 	auto const slang_enable = slang_path_enabled();
-#else
-	auto const slang_enable = false;
-#endif
 
 	/* Optional heterogeneous CPU+GPU encode (opt-in via DCPOMATIC_SLANG_HETERO):
 	 * normally, when the Slang GPU path is on we run GPU feeder threads only
@@ -170,17 +180,15 @@ J2KEncoder::servers_list_changed()
 	 * workers -- the simple interface's Settings screen and Preferences -> GPU
 	 * (Slang) -- is the persistent way to set the same thing; the env var wins
 	 * over it so a debugging session is never overridden by the saved config.
-	 * Grok is unchanged. */
+	 * With the Slang path off, upstream's counts above stand. */
 	bool const slang_hetero = slang_enable && getenv("DCPOMATIC_SLANG_HETERO");
-	int slang_gpu = 0;
 	if (slang_enable) {
+		int slang_gpu = 0;
 		char const* g = getenv("DCPOMATIC_SLANG_GPU_THREADS");
 		if (g) {
 			slang_gpu = atoi(g);
-#ifdef DCPOMATIC_SLANG
 		} else if (config->slang().workers > 0) {
 			slang_gpu = config->slang().workers;
-#endif
 		} else {
 			slang_gpu = slang_hetero ? 2 : config->master_encoding_threads();
 		}
@@ -190,14 +198,26 @@ J2KEncoder::servers_list_changed()
 		if (slang_gpu > config->master_encoding_threads()) {
 			slang_gpu = config->master_encoding_threads();
 		}
+		/* The Slang path takes the counts over: GPU feeder threads only, or
+		 * with DCPOMATIC_SLANG_HETERO a CPU pool beside them. */
+		gpu = slang_gpu;
+		openjpeg = slang_hetero ? std::max(1, config->master_encoding_threads() - slang_gpu) : 0;
 	}
-	auto const cpu = (grok_enable || slang_enable || config->only_servers_encode())
-		? (slang_hetero ? std::max(1, config->master_encoding_threads() - slang_gpu) : 0)
-		: config->master_encoding_threads();
-	auto const gpu = grok_enable ? config->master_encoding_threads() : slang_gpu;
+#endif
 
-	LOG_GENERAL("Thread counts from: grok={}, slang={}, hetero={}, only_servers={}, master={}, cpu={}, gpu={}", grok_enable ? "yes" : "no", slang_enable ? "yes" : "no", slang_hetero ? "yes" : "no", config->only_servers_encode() ? "yes" : "no", config->master_encoding_threads(), cpu, gpu);
-	remake_threads(cpu, gpu, EncodeServerFinder::instance()->servers());
+	if (config->only_servers_encode()) {
+		openjpeg = gpu = 0;
+	}
+
+#ifdef DCPOMATIC_SLANG
+	LOG_GENERAL("Thread counts from: openjpeg={}, gpu={}, slang={}, hetero={}, only_servers={}, master={}",
+	      openjpeg, gpu, slang_enable ? "yes" : "no", slang_hetero ? "yes" : "no",
+	      config->only_servers_encode() ? "yes" : "no", config->master_encoding_threads());
+#else
+	LOG_GENERAL("Thread counts from: openjpeg={}, only_servers={}, master={}", config->enable_gpu() ? "yes" : "no",
+	      config->only_servers_encode() ? "yes" : "no", config->master_encoding_threads());
+#endif
+	remake_threads(openjpeg, gpu, EncodeServerFinder::instance()->servers());
 }
 
 
@@ -215,10 +235,10 @@ void
 J2KEncoder::pause()
 {
 #ifdef DCPOMATIC_GROK
-	if (!Config::instance()->grok().enable) {
+	auto config = Config::instance();
+	if (!config->enable_gpu() || config->gpu_library() != GPULibrary::GROK) {
 		return;
 	}
-	return;
 
 	/* XXX; the same problem may occur here as in the destructor, perhaps? */
 
@@ -236,7 +256,8 @@ J2KEncoder::pause()
 void J2KEncoder::resume()
 {
 #ifdef DCPOMATIC_GROK
-	if (!Config::instance()->grok().enable) {
+	auto config = Config::instance();
+	if (!config->enable_gpu() || config->gpu_library() != GPULibrary::GROK) {
 		return;
 	}
 
@@ -313,7 +334,8 @@ J2KEncoder::end()
 	int cpu_fallback_frames = 0;
 	for (auto & i: _queue) {
 #ifdef DCPOMATIC_GROK
-		if (Config::instance()->grok().enable) {
+		auto config = Config::instance();
+		if (config->enable_gpu() && config->gpu_library() == GPULibrary::GROK) {
 			if (!_context->scheduleCompress(i)){
 				LOG_GENERAL(N_("[{}] J2KEncoder thread pushes frame {} back onto queue after failure"), thread_id(), i.index());
 				// handle error
@@ -431,7 +453,7 @@ J2KEncoder::encode(shared_ptr<PlayerVideo> pv, DCPTime time)
 		LOG_DEBUG_ENCODE("Frame @ {} FAKE", to_string(time));
 		_writer.fake_write(position, pv->eyes());
 		frame_done(pv->eyes());
-	} else if (pv->has_j2k() && !_film->reencode_j2k()) {
+	} else if (pv->has_j2k() && _film->reuse_behaviour() == Film::ReuseBehaviour::RE_WRAP) {
 		LOG_DEBUG_ENCODE("Frame @ {} J2K", to_string(time));
 		/* This frame already has J2K data, so just write it */
 		_writer.write(pv->j2k(), position, pv->eyes());
@@ -479,14 +501,14 @@ J2KEncoder::terminate_threads()
 
 
 void
-J2KEncoder::remake_threads(int cpu, int gpu, list<EncodeServerDescription> servers)
+J2KEncoder::remake_threads(int openjpeg, int gpu, list<EncodeServerDescription> servers)
 {
-	LOG_GENERAL("Making threads: CPU={}, GPU={}, Remote={}", cpu, gpu, servers.size());
-	if ((cpu + gpu + servers.size()) == 0) {
+	LOG_GENERAL("Making threads: OpenJPEG={}, GPU={}, Remote={}", openjpeg, gpu, servers.size());
+	if ((openjpeg + gpu + servers.size()) == 0) {
 		/* Make at least one thread, even if all else fails.  Maybe we are configured
 		 * for "only servers encode" but no servers have been registered yet.
 		 */
-		++cpu;
+		++openjpeg;
 	}
 
 	boost::mutex::scoped_lock lm(_threads_mutex);
@@ -505,38 +527,76 @@ J2KEncoder::remake_threads(int cpu, int gpu, list<EncodeServerDescription> serve
 	};
 
 
-	/* CPU */
+	/* OpenJPEG */
 
-	auto const is_cpu_thread = [](shared_ptr<J2KEncoderThread> thread) {
-		return static_cast<bool>(dynamic_pointer_cast<CPUJ2KEncoderThread>(thread));
+	auto const is_openjpeg_thread = [](shared_ptr<J2KEncoderThread> thread) {
+		return static_cast<bool>(dynamic_pointer_cast<OpenJPEGJ2KEncoderThread>(thread));
 	};
 
-	auto const current_cpu_threads = std::count_if(_threads.begin(), _threads.end(), is_cpu_thread);
+	auto const current_openjpeg_threads = std::count_if(_threads.begin(), _threads.end(), is_openjpeg_thread);
 
-	for (auto i = current_cpu_threads; i < cpu; ++i) {
-		auto thread = make_shared<CPUJ2KEncoderThread>(*this);
+	for (auto i = current_openjpeg_threads; i < openjpeg; ++i) {
+		auto thread = make_shared<OpenJPEGJ2KEncoderThread>(*this);
 		thread->start();
 		_threads.push_back(thread);
 	}
 
-	remove_threads(cpu, current_cpu_threads, is_cpu_thread);
+	remove_threads(openjpeg, current_openjpeg_threads, is_openjpeg_thread);
+
+#if defined(DCPOMATIC_SLANG) || defined(DCPOMATIC_GROK) || defined(DCPOMATIC_GAIL)
+	/* Exactly one GPU pool owns the GPU count.  servers_list_changed() hands
+	 * it to the Slang path whenever that is enabled, whatever upstream's own
+	 * switch says, so upstream's pools run only while their switch is on AND
+	 * Slang is off, and the Slang pool only while Slang is on. */
+	bool const slang_on =
+#ifdef DCPOMATIC_SLANG
+		slang_path_enabled()
+#else
+		false
+#endif
+		;
+#endif
+#if defined(DCPOMATIC_GROK) || defined(DCPOMATIC_GAIL)
+	/* Upstream's pools get the count only while their own switch is on and
+	 * Slang is off; otherwise they are drained, not merely skipped, so that
+	 * turning Slang on retires the Gail or Grok threads that were running. */
+	int const upstream_threads = (Config::instance()->enable_gpu() && !slang_on) ? gpu : 0;
+#endif
 
 #ifdef DCPOMATIC_GROK
-	/* GPU */
+	if (Config::instance()->gpu_library() == GPULibrary::GROK) {
+		auto const is_grok_thread = [](shared_ptr<J2KEncoderThread> thread) {
+			return static_cast<bool>(dynamic_pointer_cast<GrokJ2KEncoderThread>(thread));
+		};
 
-	auto const is_grok_thread = [](shared_ptr<J2KEncoderThread> thread) {
-		return static_cast<bool>(dynamic_pointer_cast<GrokJ2KEncoderThread>(thread));
-	};
+		auto const current_gpu_threads = std::count_if(_threads.begin(), _threads.end(), is_grok_thread);
 
-	auto const current_gpu_threads = std::count_if(_threads.begin(), _threads.end(), is_grok_thread);
+		for (auto i = current_gpu_threads; i < upstream_threads; ++i) {
+			auto thread = make_shared<GrokJ2KEncoderThread>(*this, _context);
+			thread->start();
+			_threads.push_back(thread);
+		}
 
-	for (auto i = current_gpu_threads; i < gpu; ++i) {
-		auto thread = make_shared<GrokJ2KEncoderThread>(*this, _context);
-		thread->start();
-		_threads.push_back(thread);
+		remove_threads(upstream_threads, current_gpu_threads, is_grok_thread);
 	}
+#endif
 
-	remove_threads(gpu, current_gpu_threads, is_grok_thread);
+#ifdef DCPOMATIC_GAIL
+	if (Config::instance()->gpu_library() == GPULibrary::GAIL) {
+		auto const is_gail_thread = [](shared_ptr<J2KEncoderThread> thread) {
+			return static_cast<bool>(dynamic_pointer_cast<GailJ2KEncoderThread>(thread));
+		};
+
+		auto const current_gail_threads = std::count_if(_threads.begin(), _threads.end(), is_gail_thread);
+
+		for (auto i = current_gail_threads; i < upstream_threads; ++i) {
+			auto thread = make_shared<GailJ2KEncoderThread>(*this, _gail);
+			thread->start();
+			_threads.push_back(thread);
+		}
+
+		remove_threads(upstream_threads, current_gail_threads, is_gail_thread);
+	}
 #endif
 
 #ifdef DCPOMATIC_SLANG
@@ -547,6 +607,11 @@ J2KEncoder::remake_threads(int cpu, int gpu, list<EncodeServerDescription> serve
 	};
 
 	auto const current_slang_threads = std::count_if(_threads.begin(), _threads.end(), is_slang_thread);
+
+	/* The count is this pool's only while the Slang path is enabled (see
+	 * slang_on above); with it off, upstream's GPU count is not ours, and
+	 * any threads left here are drained. */
+	int const slang_threads = slang_on ? gpu : 0;
 
 	/* Multi-GPU: DCPOMATIC_SLANG_SOCKET may be a comma-separated list of sockets
 	 * (one frame_server process per GPU). Round-robin the Slang feeder threads
@@ -571,13 +636,13 @@ J2KEncoder::remake_threads(int cpu, int gpu, list<EncodeServerDescription> serve
 	 * (Part-15) GPU thread would have made the track a mix of two codestream
 	 * families.  The HT coder was removed on 2026-07-31, so every producer of
 	 * that shared MXF is Part 1 unconditionally and there is nothing to force. */
-	for (auto i = current_slang_threads; i < gpu; ++i) {
+	for (auto i = current_slang_threads; i < slang_threads; ++i) {
 		auto thread = make_shared<SlangJ2KEncoderThread>(*this, sockets[i % sockets.size()]);
 		thread->start();
 		_threads.push_back(thread);
 	}
 
-	remove_threads(gpu, current_slang_threads, is_slang_thread);
+	remove_threads(slang_threads, current_slang_threads, is_slang_thread);
 #endif
 
 	/* Remote */

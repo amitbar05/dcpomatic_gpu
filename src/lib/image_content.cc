@@ -19,6 +19,7 @@
 */
 
 
+#include "config.h"
 #include "exceptions.h"
 #include "film.h"
 #include "frame_rate_change.h"
@@ -111,7 +112,7 @@ ImageContent::as_xml(xmlpp::Element* element, bool with_paths, PathBehaviour pat
 
 
 void
-ImageContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool tolerant)
+ImageContent::examine(shared_ptr<Job> job, bool tolerant)
 {
 	if (_path_to_scan) {
 		job->sub(_("Scanning image files"));
@@ -135,11 +136,20 @@ ImageContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool tol
 		set_paths(paths);
 	}
 
-	Content::examine(film, job, tolerant);
+	Content::examine(job, tolerant);
 
-	auto examiner = make_shared<ImageExaminer>(film, shared_from_this(), job);
-	video->take_from_examiner(film, examiner);
+	auto examiner = make_shared<ImageExaminer>(shared_from_this(), job);
+	video->take_from_examiner(examiner);
 	set_default_colour_conversion();
+}
+
+
+void
+ImageContent::prepare_for_add_to_film(shared_ptr<const Film> film)
+{
+	if (still()) {
+		video->set_length(Config::instance()->default_still_length() * video_frame_rate().get_value_or(film->video_frame_rate()));
+	}
 }
 
 

@@ -36,7 +36,9 @@
 #include "text_type.h"
 #include <libcxml/cxml.h>
 #include <boost/filesystem.hpp>
+LIBDCP_DISABLE_WARNINGS
 #include <boost/signals2.hpp>
+LIBDCP_ENABLE_WARNINGS
 #include <boost/thread/mutex.hpp>
 
 
@@ -89,7 +91,10 @@ public:
 	 *  @param tolerant true to try to carry on in the presence of problems with the content,
 	 *  false to throw exceptions in these cases.
 	 */
-	virtual void examine(std::shared_ptr<const Film> film, std::shared_ptr<Job> job, bool tolerant);
+	virtual void examine(std::shared_ptr<Job> job, bool tolerant);
+
+	/** Adapt anything about this content just before it's added to the given film */
+	virtual void prepare_for_add_to_film(std::shared_ptr<const Film>) {}
 
 	virtual void take_settings_from(std::shared_ptr<const Content> c);
 
@@ -169,7 +174,7 @@ public:
 		return _position;
 	}
 
-	void set_trim_start(std::shared_ptr<const Film> film, dcpomatic::ContentTime);
+	void set_trim_start(dcpomatic::ContentTime);
 
 	dcpomatic::ContentTime trim_start() const {
 		boost::mutex::scoped_lock lm(_mutex);
@@ -199,7 +204,7 @@ public:
 		return _video_frame_rate;
 	}
 
-	void set_video_frame_rate(std::shared_ptr<const Film> film, double r);
+	void set_video_frame_rate(double r);
 	void unset_video_frame_rate();
 
 	double active_video_frame_rate(std::shared_ptr<const Film> film) const;

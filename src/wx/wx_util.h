@@ -35,12 +35,13 @@
 LIBDCP_DISABLE_WARNINGS
 #include <wx/gbsizer.h>
 #include <wx/wx.h>
-LIBDCP_ENABLE_WARNINGS
 #include <boost/signals2.hpp>
+LIBDCP_ENABLE_WARNINGS
 #include <boost/thread.hpp>
 
 
 class DirPickerCtrl;
+class Choice;
 class FilePickerCtrl;
 class LanguageTagWidget;
 class RegionSubtagWidget;
@@ -126,6 +127,8 @@ extern int search_ctrl_height();
 extern void report_config_load_failure(wxWindow* parent, Config::LoadFailure what);
 extern bool layout_for_short_screen(wxWindow* reference);
 extern wxColour colour_for_peak(float peak_db);
+extern void update_content_store();
+extern void respect_dark_mode(wxApp* app);
 
 
 struct Offset
@@ -158,7 +161,7 @@ extern void checked_set(wxSpinCtrl* widget, int value);
 extern void checked_set(wxSpinCtrlDouble* widget, double value);
 extern void checked_set(wxChoice* widget, int value);
 extern void checked_set(wxChoice* widget, std::string value);
-extern void checked_set(wxChoice* widget, std::vector<std::pair<std::string, std::string> > items);
+extern void checked_set(wxChoice* widget, std::vector<std::pair<std::string, std::string>> items);
 extern void checked_set(wxTextCtrl* widget, std::string value);
 extern void checked_set(wxTextCtrl* widget, wxString value);
 extern void checked_set(PasswordEntry* widget, std::string value);
@@ -169,6 +172,7 @@ extern void checked_set(wxStaticText* widget, wxString value);
 extern void checked_set(LanguageTagWidget* widget, dcp::LanguageTag value);
 extern void checked_set(LanguageTagWidget* widget, boost::optional<dcp::LanguageTag> value);
 extern void checked_set(RegionSubtagWidget* widget, boost::optional<dcp::LanguageTag::RegionSubtag> value);
+extern void checked_set_choice(Choice* widget, std::string data);
 
 extern int wx_get(wxChoice* widget);
 extern int wx_get(wxSpinCtrl* widget);

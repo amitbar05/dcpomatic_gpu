@@ -51,32 +51,32 @@ using std::make_shared;
 using std::vector;
 
 
-BOOST_AUTO_TEST_CASE (film_metadata_test)
+BOOST_AUTO_TEST_CASE(film_metadata_test)
 {
 	auto film = new_test_film("film_metadata_test");
-	auto dir = test_film_dir ("film_metadata_test");
+	auto dir = test_film_dir("film_metadata_test");
 
 	film->set_isdcf_date(boost::gregorian::from_undelimited_string("20130211"));
-	BOOST_CHECK (film->container() == Ratio::from_id ("185"));
-	BOOST_CHECK (film->dcp_content_type() == DCPContentType::from_isdcf_name("TST"));
+	BOOST_CHECK(film->container() == Ratio::from_id("185"));
+	BOOST_CHECK(film->dcp_content_type() == DCPContentType::from_isdcf_name("TST"));
 
-	film->set_name ("fred");
-	film->set_dcp_content_type (DCPContentType::from_isdcf_name ("SHR"));
-	film->set_container (Ratio::from_id ("185"));
+	film->set_name("fred");
+	film->set_dcp_content_type(DCPContentType::from_isdcf_name("SHR"));
+	film->set_container(Ratio::from_id("185"));
 	film->set_video_bit_rate(VideoEncoding::JPEG2000, 200000000);
-	film->set_interop (false);
-	film->set_chain (string(""));
-	film->set_distributor (string(""));
-	film->set_facility (string(""));
+	film->set_interop(false);
+	film->set_chain(string(""));
+	film->set_distributor(string(""));
+	film->set_facility(string(""));
 	/* This test is about general metadata round-tripping, not about the
 	 * Config-derived Studio default a new Film now gets (see
 	 * film_default_studio_and_facility_test) -- force it back to unset so the
 	 * golden file below (which predates that feature and has no <Studio> tag
 	 * at all) still matches. */
 	film->set_studio(boost::none);
-	film->set_release_territory (dcp::LanguageTag::RegionSubtag("US"));
+	film->set_release_territory(dcp::LanguageTag::RegionSubtag("US"));
 	film->set_audio_channels(6);
-	film->write_metadata ();
+	film->write_metadata();
 
 	/* The Slang* tags are this fork's own additions to the film metadata, and
 	 * the golden file lives in the upstream-owned `test/data` submodule, which
@@ -84,17 +84,17 @@ BOOST_AUTO_TEST_CASE (film_metadata_test)
 	 * see the `ignore`-applies-to-children note in test.cc::check_xml. */
 	list<Glib::ustring> ignore = { "Key", "ContextID", "LastWrittenBy",
 		"SlangAutoGainDB", "SlangSmartCentreOffered", "SlangMonoMappingMigrated" };
-	check_xml ("test/data/metadata.xml.ref", dir.string() + "/metadata.xml", ignore);
+	check_xml("test/data/metadata.xml.ref", dir.string() + "/metadata.xml", ignore);
 
 	auto g = make_shared<Film>(dir);
-	g->read_metadata ();
+	g->read_metadata();
 
 	BOOST_CHECK_EQUAL(g->name(), "fred");
-	BOOST_CHECK_EQUAL(g->dcp_content_type(), DCPContentType::from_isdcf_name ("SHR"));
+	BOOST_CHECK_EQUAL(g->dcp_content_type(), DCPContentType::from_isdcf_name("SHR"));
 	BOOST_CHECK(g->container() == Ratio::from_id("185"));
 
-	g->write_metadata ();
-	check_xml ("test/data/metadata.xml.ref", dir.string() + "/metadata.xml", ignore);
+	g->write_metadata();
+	check_xml("test/data/metadata.xml.ref", dir.string() + "/metadata.xml", ignore);
 }
 
 
@@ -148,7 +148,7 @@ BOOST_AUTO_TEST_CASE (slang_metadata_tags_are_written)
 
 
 /** Check a bug where <Content> tags with multiple <Text>s would fail to load */
-BOOST_AUTO_TEST_CASE (multiple_text_nodes_are_allowed)
+BOOST_AUTO_TEST_CASE(multiple_text_nodes_are_allowed)
 {
 	Cleanup cl;
 
@@ -156,7 +156,7 @@ BOOST_AUTO_TEST_CASE (multiple_text_nodes_are_allowed)
 	auto caps = content_factory("test/data/15s.srt")[0];
 	auto film = new_test_film("multiple_text_nodes_are_allowed1", { subs, caps }, &cl);
 	caps->only_text()->set_type(TextType::CLOSED_CAPTION);
-	make_and_verify_dcp (
+	make_and_verify_dcp(
 		film,
 		{
 			dcp::VerificationNote::Code::MISSING_CPL_METADATA,
@@ -166,7 +166,7 @@ BOOST_AUTO_TEST_CASE (multiple_text_nodes_are_allowed)
 
 	auto reload = make_shared<DCPContent>(film->dir(film->dcp_name()));
 	auto film2 = new_test_film("multiple_text_nodes_are_allowed2", { reload });
-	film2->write_metadata ();
+	film2->write_metadata();
 
 	auto test = make_shared<Film>(boost::filesystem::path("build/test/multiple_text_nodes_are_allowed2"));
 	test->read_metadata();
@@ -176,7 +176,7 @@ BOOST_AUTO_TEST_CASE (multiple_text_nodes_are_allowed)
 
 
 /** Read some metadata from v2.14.x that fails to open on 2.15.x */
-BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_1)
+BOOST_AUTO_TEST_CASE(metadata_loads_from_2_14_x_1)
 {
 	namespace fs = boost::filesystem;
 	auto dir = fs::path("build/test/metadata_loads_from_2_14_x_1");
@@ -184,12 +184,12 @@ BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_1)
 	auto film = make_shared<Film>(dir);
 	fs::copy_file("test/data/2.14.x.metadata.1.xml", dir / "metadata.xml");
 	auto notes = film->read_metadata(dir / "metadata.xml");
-	BOOST_REQUIRE_EQUAL (notes.size(), 0U);
+	BOOST_REQUIRE_EQUAL(notes.size(), 0U);
 }
 
 
 /** Read some more metadata from v2.14.x that fails to open on 2.15.x */
-BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_2)
+BOOST_AUTO_TEST_CASE(metadata_loads_from_2_14_x_2)
 {
 	namespace fs = boost::filesystem;
 	auto dir = fs::path("build/test/metadata_loads_from_2_14_x_2");
@@ -197,15 +197,15 @@ BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_2)
 	auto film = make_shared<Film>(dir);
 	fs::copy_file("test/data/2.14.x.metadata.2.xml", dir / "metadata.xml");
 	auto notes = film->read_metadata(dir / "metadata.xml");
-	BOOST_REQUIRE_EQUAL (notes.size(), 1U);
-	BOOST_REQUIRE_EQUAL (notes.front(),
+	BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+	BOOST_REQUIRE_EQUAL(notes.front(),
 		       "A subtitle or closed caption file in this project is marked with the language 'eng', "
 		       "which DCP-o-matic does not recognise.  The file's language has been cleared."
 		       );
 }
 
 
-BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_3)
+BOOST_AUTO_TEST_CASE(metadata_loads_from_2_14_x_3)
 {
 	namespace fs = boost::filesystem;
 	auto dir = fs::path("build/test/metadata_loads_from_2_14_x_3");
@@ -214,22 +214,22 @@ BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_3)
 	fs::copy_file("test/data/2.14.x.metadata.3.xml", dir / "metadata.xml");
 	auto notes = film->read_metadata(dir / "metadata.xml");
 
-	BOOST_REQUIRE (film->release_territory());
-	BOOST_REQUIRE (film->release_territory()->subtag() == dcp::LanguageTag::RegionSubtag("de").subtag());
+	BOOST_REQUIRE(film->release_territory());
+	BOOST_REQUIRE(film->release_territory()->subtag() == dcp::LanguageTag::RegionSubtag("de").subtag());
 
-	BOOST_REQUIRE (film->audio_language());
-	BOOST_REQUIRE (*film->audio_language() == dcp::LanguageTag("sv-SE"));
+	BOOST_REQUIRE(film->audio_language());
+	BOOST_REQUIRE(*film->audio_language() == dcp::LanguageTag("sv-SE"));
 
-	BOOST_REQUIRE (film->content_versions() == vector<string>{"3"});
-	BOOST_REQUIRE (film->ratings() == vector<dcp::Rating>{ dcp::Rating("", "214rating") });
-	BOOST_REQUIRE_EQUAL (film->studio().get_value_or(""), "214studio");
-	BOOST_REQUIRE_EQUAL (film->facility().get_value_or(""), "214facility");
-	BOOST_REQUIRE_EQUAL (film->temp_version(), true);
-	BOOST_REQUIRE_EQUAL (film->pre_release(), true);
-	BOOST_REQUIRE_EQUAL (film->red_band(), true);
-	BOOST_REQUIRE_EQUAL (film->two_d_version_of_three_d(), true);
-	BOOST_REQUIRE_EQUAL (film->chain().get_value_or(""), "214chain");
-	BOOST_REQUIRE (film->luminance() == dcp::Luminance(14, dcp::Luminance::Unit::FOOT_LAMBERT));
+	BOOST_REQUIRE(film->content_versions() == vector<string>{"3"});
+	BOOST_REQUIRE(film->ratings() == vector<dcp::Rating>{ dcp::Rating("", "214rating") });
+	BOOST_REQUIRE_EQUAL(film->studio().get_value_or(""), "214studio");
+	BOOST_REQUIRE_EQUAL(film->facility().get_value_or(""), "214facility");
+	BOOST_REQUIRE_EQUAL(film->temp_version(), true);
+	BOOST_REQUIRE_EQUAL(film->pre_release(), true);
+	BOOST_REQUIRE_EQUAL(film->red_band(), true);
+	BOOST_REQUIRE_EQUAL(film->two_d_version_of_three_d(), true);
+	BOOST_REQUIRE_EQUAL(film->chain().get_value_or(""), "214chain");
+	BOOST_REQUIRE(film->luminance() == dcp::Luminance(14, dcp::Luminance::Unit::FOOT_LAMBERT));
 }
 
 
@@ -320,7 +320,7 @@ BOOST_AUTO_TEST_CASE(old_project_without_studio_facility_tags_keeps_old_isdcf_na
 
 
 /** Check that an empty <MasteredLuminance> tag results in the film's luminance being unset */
-BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_4)
+BOOST_AUTO_TEST_CASE(metadata_loads_from_2_14_x_4)
 {
 	namespace fs = boost::filesystem;
 	auto dir = fs::path("build/test/metadata_loads_from_2_14_x_4");
@@ -329,11 +329,11 @@ BOOST_AUTO_TEST_CASE (metadata_loads_from_2_14_x_4)
 	fs::copy_file("test/data/2.14.x.metadata.4.xml", dir / "metadata.xml");
 	auto notes = film->read_metadata(dir / "metadata.xml");
 
-	BOOST_REQUIRE (!film->luminance());
+	BOOST_REQUIRE(!film->luminance());
 }
 
 
-BOOST_AUTO_TEST_CASE (metadata_video_range_guessed_for_dcp)
+BOOST_AUTO_TEST_CASE(metadata_video_range_guessed_for_dcp)
 {
 	namespace fs = boost::filesystem;
 	auto film = make_shared<Film>(fs::path("test/data/214x_dcp"));
@@ -345,7 +345,7 @@ BOOST_AUTO_TEST_CASE (metadata_video_range_guessed_for_dcp)
 }
 
 
-BOOST_AUTO_TEST_CASE (metadata_video_range_guessed_for_mp4_with_unknown_range)
+BOOST_AUTO_TEST_CASE(metadata_video_range_guessed_for_mp4_with_unknown_range)
 {
 	namespace fs = boost::filesystem;
 	auto film = make_shared<Film>(fs::path("test/data/214x_mp4"));
@@ -357,7 +357,7 @@ BOOST_AUTO_TEST_CASE (metadata_video_range_guessed_for_mp4_with_unknown_range)
 }
 
 
-BOOST_AUTO_TEST_CASE (metadata_video_range_guessed_for_png)
+BOOST_AUTO_TEST_CASE(metadata_video_range_guessed_for_png)
 {
 	namespace fs = boost::filesystem;
 	auto film = make_shared<Film>(fs::path("test/data/214x_png"));
@@ -407,5 +407,17 @@ BOOST_AUTO_TEST_CASE(can_load_film_with_now_invalid_stream_ids)
 	auto check = make_shared<CheckContentJob>(film);
 	JobManager::instance()->add(make_shared<CheckContentJob>(film));
 	BOOST_CHECK(!wait_for_jobs());
+}
+
+
+BOOST_AUTO_TEST_CASE(metadata_from_218_loads_in_220)
+{
+	auto const name = std::string{"metadata_from_218_loads_in_220"};
+	auto film = new_test_film(name);
+	boost::filesystem::remove(film->file("metadata.xml"));
+	boost::filesystem::copy_file(boost::filesystem::path("test/data") / (name + ".xml"), film->file("metadata.xml"));
+	film->read_metadata();
+
+	BOOST_CHECK(film->reel_type() == ReelType::BY_LENGTH);
 }
 

@@ -25,6 +25,7 @@
 
 
 #include "dir_picker_ctrl.h"
+#include "dcpomatic_choice.h"
 #include "file_picker_ctrl.h"
 #include "language_tag_widget.h"
 #include "password_entry.h"
@@ -36,6 +37,7 @@
 #include "lib/cross.h"
 #include "lib/job.h"
 #include "lib/job_manager.h"
+#include "lib/show_playlist_content_store.h"
 #include "lib/util.h"
 #include "lib/variant.h"
 #include "lib/version.h"
@@ -58,7 +60,6 @@ LIBDCP_ENABLE_WARNINGS
 using std::string;
 using std::vector;
 using std::pair;
-using std::shared_ptr;
 using boost::optional;
 using dcp::locale_convert;
 using namespace dcpomatic;
@@ -437,6 +438,15 @@ checked_set(RegionSubtagWidget* widget, optional<dcp::LanguageTag::RegionSubtag>
 }
 
 
+void
+checked_set_choice(Choice* widget, string data)
+{
+	if (widget->get_data() != data) {
+		widget->set_by_data(data);
+	}
+}
+
+
 int
 wx_get(wxSpinCtrl* w)
 {
@@ -657,15 +667,14 @@ bitmap_path(string name)
 
 #ifdef DCPOMATIC_DEVELOPER
 	/* Hack to allow Linux and OS X to find icons when running from the source tree */
-	char* path = getenv("DCPOMATIC_GRAPHICS");
-	if (path) {
+	if (char* path = getenv("DCPOMATIC_GRAPHICS")) {
 		base = path;
 	} else {
 		base = resources_path();
 	}
 
 	if (!dcp::filesystem::exists(base / name)) {
-		base = path / boost::filesystem::path("osx/preferences");
+		base /= boost::filesystem::path("osx/preferences");
 	}
 #else
 	base = resources_path();
@@ -697,10 +706,6 @@ small_button_size(wxWindow* parent, wxString text)
 bool
 gui_is_dark()
 {
-#ifdef DCPOMATIC_WINDOWS
-	/* Dark mode doesn't really work at all on Windows at the moment, so just don't use it */
-	return false;
-#endif
 #if wxCHECK_VERSION(3, 1, 0)
 	auto appearance = wxSystemSettings::GetAppearance();
 	return appearance.IsDark();
@@ -822,4 +827,43 @@ colour_for_peak(float peak_db)
 
 	return gui_is_dark() ? *wxWHITE : *wxBLACK;
 }
+
+
+void
+update_content_store()
+{
+	auto dir = Config::instance()->player_content_directory();
+	if (!dir || !dcp::filesystem::is_directory(*dir)) {
+		dir = home_directory ();
+	}
+
+	wxProgressDialog progress(variant::wx::dcpomatic(), _("Reading content directory"));
+
+	auto store = ShowPlaylistContentStore::instance();
+
+	auto errors = store->update([&progress]() { return progress.Pulse(); });
+
+	for (auto error: errors) {
+		error_dialog(nullptr, std_to_wx(error.first), std_to_wx(error.second));
+	}
+}
+
+
+#ifdef DCPOMATIC_WINDOWS
+void
+respect_dark_mode(wxApp* app)
+{
+	/* This is only necessary on Windows (on macOS/Linux wxWidgets respects the system
+	 * light/dark theme automatically) so just do it where we know we have a new-enough
+	 * wxWidgets version.
+	 */
+	app->SetAppearance(wxApp::Appearance::System);
+}
+#else
+void
+respect_dark_mode(wxApp*)
+{
+
+}
+#endif
 

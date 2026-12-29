@@ -24,6 +24,7 @@
 #include "font.h"
 #include "font_id_allocator.h"
 #include "text_content.h"
+#include "util.h"
 #include <dcp/interop_load_font_node.h>
 #include <dcp/interop_text_asset.h>
 #include <dcp/smpte_text_asset.h>
@@ -61,14 +62,14 @@ DCPSubtitleContent::DCPSubtitleContent(cxml::ConstNodePtr node, boost::optional<
 }
 
 void
-DCPSubtitleContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool tolerant)
+DCPSubtitleContent::examine(shared_ptr<Job> job, bool tolerant)
 {
-	Content::examine(film, job, tolerant);
+	Content::examine(job, tolerant);
 
 	auto subtitle_asset = load(path(0));
 
 	if (auto smpte = dynamic_pointer_cast<dcp::SMPTETextAsset>(subtitle_asset)) {
-		set_video_frame_rate(film, smpte->edit_rate().numerator);
+		set_video_frame_rate(smpte->edit_rate().numerator);
 	}
 
 	boost::mutex::scoped_lock lm(_mutex);

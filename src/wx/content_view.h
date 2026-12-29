@@ -19,10 +19,11 @@
 */
 
 
-#include "lib/content_store.h"
+#include "lib/show_playlist_content_store.h"
 #include <dcp/warnings.h>
 LIBDCP_DISABLE_WARNINGS
 #include <wx/listctrl.h>
+#include <boost/signals2.hpp>
 LIBDCP_ENABLE_WARNINGS
 #include <vector>
 
@@ -31,7 +32,7 @@ class Content;
 class Film;
 
 
-class ContentView : public wxListCtrl, public ContentStore
+class ContentView : public wxListCtrl
 {
 public:
 	ContentView (wxWindow* parent);
@@ -39,11 +40,11 @@ public:
 	std::shared_ptr<Content> selected () const;
 	void update ();
 
-	std::shared_ptr<Content> get_by_digest(std::string digest) const override;
-	std::shared_ptr<Content> get_by_cpl_id(std::string cpl_id) const override;
+	boost::signals2::signal<void (std::weak_ptr<Content>)> Activated;
 
 private:
 	void add (std::shared_ptr<Content> content);
+	void activated(wxListEvent& ev);
 
 	std::weak_ptr<Film> _film;
 	std::vector<std::shared_ptr<Content>> _content;

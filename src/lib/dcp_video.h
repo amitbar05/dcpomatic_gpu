@@ -84,6 +84,8 @@ public:
 		return _video_bit_rate;
 	}
 
+	bool has_colour_conversion() const;
+
 private:
 
 	void add_metadata(xmlpp::Element *) const;

@@ -50,7 +50,7 @@ LIBDCP_DISABLE_WARNINGS
 #include <boost/process.hpp>
 LIBDCP_ENABLE_WARNINGS
 #ifdef DCPOMATIC_WINDOWS
-#include <boost/process/windows.hpp>
+#include <boost/process/windows/show_window.hpp>
 #endif
 #ifdef DCPOMATIC_OSX
 #include <notify.h>
@@ -203,9 +203,8 @@ public:
 		JobManager::instance()->ActiveJobsChanged.connect(boost::bind(&DOMFrame::setup_sensitivity, this));
 
 #ifdef DCPOMATIC_WINDOWS
-		/* We must use ::shell here, it seems, to avoid error code 740 (related to privilege escalation) */
 		LOG_DISK("Starting writer process {}", disk_writer_path().string());
-		_writer = new boost::process::child(disk_writer_path(), boost::process::shell, boost::process::windows::hide);
+		_writer = new boost::process::v2::process(_context, disk_writer_path(), {}, boost::process::windows::show_window_hide);
 #endif
 
 #ifdef DCPOMATIC_LINUX
@@ -463,6 +462,8 @@ public:
 	bool OnInit() override
 	{
 		try {
+			respect_dark_mode(this);
+
 			Config::FailedToLoad.connect(boost::bind(&App::config_failed_to_load, this));
 			Config::Warning.connect(boost::bind(&App::config_warning, this, _1));
 

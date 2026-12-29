@@ -31,13 +31,16 @@
 #include "overlaps.h"
 #include "text_content.h"
 #include "video_content.h"
+#include <dcp/cpl.h>
 #include <dcp/dcp.h>
 #include <dcp/raw_convert.h>
 #include <dcp/exceptions.h>
 #include <dcp/reel_picture_asset.h>
+#include <dcp/reel_sound_asset.h>
 #include <dcp/reel_text_asset.h>
 #include <dcp/reel.h>
 #include <dcp/scope_guard.h>
+#include <dcp/search.h>
 #include <dcp/types.h>
 #include <libxml++/libxml++.h>
 #include <fmt/format.h>
@@ -151,7 +154,17 @@ DCPContent::DCPContent(cxml::ConstNodePtr node, boost::optional<boost::filesyste
 	if (ck) {
 		_content_kind = dcp::ContentKind::from_name(*ck);
 	}
-	_cpl = node->optional_string_child("CPL");
+	for (auto cpl: node->node_children("CPL")) {
+		_cpls.push_back(cpl->content());
+		if (auto selected = cpl->optional_bool_attribute("selected")) {
+			if (selected) {
+				_cpl = cpl->content();
+			}
+		}
+	}
+	if (!_cpl && !_cpls.empty()) {
+		_cpl = _cpls.front();
+	}
 	for (auto i: node->node_children("ReelLength")) {
 		_reel_lengths.push_back(raw_convert<int64_t>(i->content()));
 	}
@@ -250,9 +263,8 @@ DCPContent::read_sub_directory(boost::filesystem::path p)
 	}
 }
 
-/** @param film Film, or 0 */
 void
-DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool tolerant)
+DCPContent::examine(shared_ptr<Job> job, bool tolerant)
 {
 	bool const needed_assets = needs_assets();
 	bool const needed_kdm = needs_kdm();
@@ -271,7 +283,7 @@ DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool toler
 	if (job) {
 		job->set_progress_unknown();
 	}
-	Content::examine(film, job, tolerant);
+	Content::examine(job, tolerant);
 
 	auto examiner = make_shared<DCPExaminer>(shared_from_this(), tolerant);
 
@@ -280,7 +292,7 @@ DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool toler
 			boost::mutex::scoped_lock lm(_mutex);
 			video = make_shared<VideoContent>(this);
 		}
-		video->take_from_examiner(film, examiner);
+		video->take_from_examiner(examiner);
 		set_default_colour_conversion();
 	}
 
@@ -288,33 +300,12 @@ DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool toler
 		{
 			boost::mutex::scoped_lock lm(_mutex);
 			audio = make_shared<AudioContent>(this);
-		}
-		auto as = make_shared<AudioStream>(examiner->audio_frame_rate(), examiner->audio_length(), examiner->audio_channels(), 24);
-		audio->set_stream(as);
-		auto mapping = as->mapping();
-		mapping.make_default(film ? film->audio_processor() : 0);
-
-		/* An ATMOS DCP probably has its channels labelled, so we know whether or not it has
-		 * HI/VI.  To take advantage of this (and prevent ATMOS DCPs always getting labelled
-		 * HI-VI) we look at > 8 channel DCPs and unmap any unlabelled channels (if there
-		 * are any labels at all).
-		 */
-		auto const labelled = examiner->labelled_audio_channels();
-		if (examiner->audio_channels() > 8 && !labelled.empty()) {
-			for (int input = 0; input < mapping.input_channels(); ++input) {
-				if (labelled.find(input) == labelled.end()) {
-					mapping.unmap_input(input);
-				}
-			}
-		}
-
-		as->set_mapping(mapping);
-
-		{
-			boost::mutex::scoped_lock lm(_mutex);
 			_labelled_audio_channels = examiner->labelled_audio_channels();
 			_audio_language = examiner->audio_language();
 		}
+		audio->set_stream(
+			make_shared<AudioStream>(examiner->audio_frame_rate(), examiner->audio_length(), examiner->audio_channels(), 24)
+		);
 	}
 
 	if (examiner->has_atmos()) {
@@ -374,6 +365,7 @@ DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool toler
 		_video_encoding = examiner->video_encoding();
 		_three_d = examiner->three_d();
 		_content_kind = examiner->content_kind();
+		_cpls = examiner->cpls();
 		_cpl = examiner->cpl();
 		_reel_lengths = examiner->reel_lengths();
 		_markers = examiner->markers();
@@ -404,6 +396,35 @@ DCPContent::examine(shared_ptr<const Film> film, shared_ptr<Job> job, bool toler
 		video->set_frame_type(_three_d ? VideoFrameType::THREE_D : VideoFrameType::TWO_D);
 	}
 }
+
+
+void
+DCPContent::prepare_for_add_to_film(shared_ptr<const Film> film)
+{
+	boost::mutex::scoped_lock lm(_mutex);
+
+	if (audio) {
+		auto as = audio->stream();
+		auto mapping = as->mapping();
+		mapping.make_default(film->audio_processor());
+
+		/* An ATMOS DCP probably has its channels labelled, so we know whether or not it has
+		 * HI/VI.  To take advantage of this (and prevent ATMOS DCPs always getting labelled
+		 * HI-VI) we look at > 8 channel DCPs and unmap any unlabelled channels (if there
+		 * are any labels at all).
+		 */
+		if (as->channels() > 8 && !_labelled_audio_channels.empty()) {
+			for (int input = 0; input < mapping.input_channels(); ++input) {
+				if (_labelled_audio_channels.find(input) == _labelled_audio_channels.end()) {
+					mapping.unmap_input(input);
+				}
+			}
+		}
+
+		as->set_mapping(mapping);
+	}
+}
+
 
 string
 DCPContent::summary() const
@@ -488,8 +509,12 @@ DCPContent::as_xml(xmlpp::Element* element, bool with_paths, PathBehaviour path_
 	if (_content_kind) {
 		cxml::add_text_child(element, "ContentKind", _content_kind->name());
 	}
-	if (_cpl) {
-		cxml::add_text_child(element, "CPL", _cpl.get());
+	for (auto cpl: _cpls) {
+		auto e = cxml::add_child(element, "CPL");
+		e->add_child_text(cpl);
+		if (cpl == _cpl) {
+			e->set_attribute("selected", "1");
+		}
 	}
 	for (auto i: _reel_lengths) {
 		cxml::add_text_child(element, "ReelLength", fmt::to_string(i));
@@ -1056,5 +1081,47 @@ DCPContent::text_has_bitmaps(TextType type) const
 	default:
 		return false;
 	}
+}
+
+
+vector<DCPAsset>
+DCPContent::assets(shared_ptr<const Film> film) const
+{
+	auto cpls = dcp::find_and_resolve_cpls(directories(), true);
+	auto cpl = std::find_if(cpls.begin(), cpls.end(), [this](shared_ptr<const dcp::CPL> cpl) {
+		return cpl->id() == *_cpl;
+	});
+
+	if (cpl == cpls.end()) {
+		return {};
+	}
+
+	vector<DCPAsset> assets;
+	auto cpl_reels = (*cpl)->reels();
+	auto reel_periods = reels(film);
+
+	auto cpl_reels_iter = cpl_reels.begin();
+	auto reel_periods_iter = reel_periods.begin();
+
+	while (cpl_reels_iter != cpl_reels.end() && reel_periods_iter != reel_periods.end()) {
+		for (auto reel_asset: (*cpl_reels_iter)->file_assets()) {
+			if (reel_asset->asset_ref().resolved()) {
+				if (auto file = reel_asset->asset_ref()->file()) {
+					if (dynamic_pointer_cast<dcp::ReelPictureAsset>(reel_asset)) {
+						assets.push_back({DCPAsset::Type::VIDEO, *file, *reel_periods_iter});
+					} else if (dynamic_pointer_cast<dcp::ReelSoundAsset>(reel_asset)) {
+						assets.push_back({DCPAsset::Type::AUDIO, *file, *reel_periods_iter});
+					} else if (dynamic_pointer_cast<dcp::ReelTextAsset>(reel_asset)) {
+						assets.push_back({DCPAsset::Type::TEXT, *file, *reel_periods_iter});
+					}
+				}
+			}
+		}
+
+		++cpl_reels_iter;
+		++reel_periods_iter;
+	}
+
+	return assets;
 }
 

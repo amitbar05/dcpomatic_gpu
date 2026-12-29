@@ -20,25 +20,28 @@
 
 
 #include "controls.h"
-#include "lib/spl.h"
+#include "lib/show_playlist.h"
+#include "lib/show_playlist_id.h"
 
 
 class DCPContent;
+class ShowPlaylistList;
+
+namespace dcpomatic {
+namespace ui {
+
+class PlayerFrame;
+
+}
+}
 
 
 class PlaylistControls : public Controls
 {
 public:
-	PlaylistControls(wxWindow* parent, FilmViewer& viewer);
+	PlaylistControls(wxWindow* parent, dcpomatic::ui::PlayerFrame* player, FilmViewer& viewer);
 
-	/** This is so that we can tell our parent player to reset the film
-	    when we have created one from a SPL.  We could call a method
-	    in the player's DOMFrame but we don't have that in a header.
-	*/
-	boost::signals2::signal<void (std::weak_ptr<Film>, boost::optional<float>)> ResetFilm;
-
-	void play() override;
-	void stop() override;
+	void playlist_changed() override;
 
 private:
 	void play_clicked();
@@ -46,23 +49,24 @@ private:
 	void stop_clicked();
 	void next_clicked();
 	void previous_clicked();
-	void add_playlist_to_list(SPL spl);
-	void update_content_directory();
-	void update_playlist_directory();
-	void spl_selection_changed();
-	void select_playlist(int selected, int position);
+
+	void update_playlists();
+	void playlist_selection_changed();
+
+	void config_changed(int) override;
 	void started() override;
 	void stopped() override;
+
 	void setup_sensitivity() override;
-	void config_changed(int) override;
-	void viewer_finished();
-	void reset_film();
-	void update_current_content();
-	bool can_do_previous();
-	bool can_do_next();
-	void deselect_playlist();
+
+	void add_playlist_to_list(ShowPlaylist spl);
+	void add_next_playlist_entry(ShowPlaylistEntry entry);
+	void clear_next_playlist();
+	void content_activated(std::weak_ptr<Content> content);
 
 	boost::optional<dcp::EncryptedKDM> get_kdm_from_directory(std::shared_ptr<DCPContent> dcp);
+
+	dcpomatic::ui::PlayerFrame* _player;
 
 	wxButton* _play_button;
 	wxButton* _pause_button;
@@ -72,11 +76,15 @@ private:
 
 	ContentView* _content_view;
 	wxButton* _refresh_content_view;
-	wxListCtrl* _spl_view;
-	wxButton* _refresh_spl_view;
-	wxListCtrl* _current_spl_view;
+	wxListCtrl* _playlists_view;
+	wxButton* _refresh_playlists_view;
+	wxListCtrl* _next_playlist_view;
+	wxButton* _clear_next_playlist;
 
-	std::vector<SPL> _playlists;
-	boost::optional<int> _selected_playlist;
-	int _selected_playlist_position;
+	wxListCtrl* _current_playlist_view;
+
+	std::unique_ptr<ShowPlaylistList> _playlists;
+	std::vector<ShowPlaylistEntry> _next_playlist;
+
+	bool _paused = false;
 };

@@ -39,9 +39,11 @@ def build(bld):
     obj.uselib += 'AVFORMAT AVFILTER AVCODEC AVUTIL SWSCALE SWRESAMPLE POSTPROC CXML SUB GLIB CURL SSH XMLSEC BOOST_REGEX ICU NETTLE PNG JPEG '
     obj.uselib += 'LEQM_NRT ZIP SQLITE3 BOOST_PROCESS TTF '
     if bld.env.TARGET_WINDOWS_64 or bld.env.TARGET_WINDOWS_32:
-        obj.uselib += 'WINSOCK2 DBGHELP SHLWAPI MSWSOCK BOOST_LOCALE '
+        obj.uselib += 'WINSOCK2 DBGHELP SHLWAPI MSWSOCK BOOST_LOCALE SETUPAPI OLE32 UUID '
     if bld.env.TARGET_LINUX:
         obj.uselib += 'DL '
+    if bld.env.ENABLE_GAIL:
+        obj.uselib += 'GAIL CUDART12 CUDART13 '
     obj.use    = 'libdcpomatic2'
     obj.source = """
                  2536_regression_test.cc
@@ -66,7 +68,6 @@ def build(bld):
                  audio_ring_buffers_test.cc
                  burnt_subtitle_test.cc
                  butler_test.cc
-                 bv20_test.cc
                  cinema_list_test.cc
                  cinema_sound_processor_test.cc
                  client_server_test.cc
@@ -138,6 +139,7 @@ def build(bld):
                  kdm_util_test.cc
                  layout_markers_test.cc
                  low_bitrate_test.cc
+                 make_dcp_with_reused_assets_test.cc
                  markers_test.cc
                  map_cli_test.cc
                  mca_subdescriptors_test.cc
@@ -151,6 +153,7 @@ def build(bld):
                  pixel_formats_test.cc
                  player_test.cc
                  playlist_test.cc
+                 profile_test.cc
                  pulldown_detect_test.cc
                  ratio_test.cc
                  relative_paths_test.cc
@@ -165,9 +168,11 @@ def build(bld):
                  remake_video_test.cc
                  remake_with_subtitle_test.cc
                  render_subtitles_test.cc
+                 reusable_dcp_assets_test.cc
                  scaling_test.cc
                  scoped_temporary_test.cc
                  silence_padding_test.cc
+                 show_playlist_test.cc
                  shuffler_test.cc
                  skip_frame_test.cc
                  socket_test.cc

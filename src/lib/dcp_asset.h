@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2018 Carl Hetherington <cth@carlh.net>
+    Copyright (C) 2026 Carl Hetherington <cth@carlh.net>
 
     This file is part of DCP-o-matic.
 
@@ -19,18 +19,38 @@
 */
 
 
-#include <memory>
+#include "dcpomatic_time.h"
+#include <boost/filesystem.hpp>
 
 
-class Content;
-
-
-/** @class ContentStore
- *  @brief Parent for classes which store content and can return content with a given digest or CPL ID.
- */
-class ContentStore
+class DCPAsset
 {
 public:
-	virtual std::shared_ptr<Content> get_by_digest(std::string digest) const = 0;
-	virtual std::shared_ptr<Content> get_by_cpl_id(std::string id) const = 0;
+	enum class Type {
+		VIDEO,
+		AUDIO,
+		TEXT
+	};
+
+	DCPAsset(Type type, boost::filesystem::path file, dcpomatic::DCPTimePeriod period)
+		: _type(type)
+		, _file(file)
+		, _period(period)
+	{}
+
+	Type type() const {
+		return _type;
+	}
+	boost::filesystem::path file() const {
+		return _file;
+	}
+	dcpomatic::DCPTimePeriod period() const {
+		return _period;
+	}
+
+private:
+	Type _type;
+	boost::filesystem::path _file;
+	dcpomatic::DCPTimePeriod _period;
 };
+

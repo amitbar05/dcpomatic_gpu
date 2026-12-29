@@ -264,6 +264,13 @@ private:
 	void film_changed(ChangeType type, FilmProperty property);
 	void film_content_changed(ChangeType type, int property);
 	void job_added(std::weak_ptr<Job> job);
+	/** Whether a JobManager job belongs to the film this screen is showing.
+	 *  Job no longer knows its film (upstream 2.19 made Job film-less), so the
+	 *  job types this screen reports on are asked instead: the export and the
+	 *  Slang jobs still hold theirs, and the film remembers the examine jobs
+	 *  it started.  Anything else counts as another window's.  Walks no job
+	 *  list itself, so it is safe wherever JobManager::get() already is. */
+	bool job_is_this_films(std::shared_ptr<const Job> job);
 	void jobs_changed();
 	void poll_analysis();
 	void analysis_finished(Job::Result result, std::weak_ptr<SlangAudioAnalyseJob> job);
